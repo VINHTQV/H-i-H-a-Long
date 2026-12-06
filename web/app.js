@@ -672,7 +672,7 @@ function renderDash(){
   if(!state) return;
   $("#dName").textContent = state.guild ? state.guild.name : "Hội quán";
   const count = {jobs: state.jobs.filter(jobOpen).length, tasks: state.tasks.filter(t => t.status !== "done").length, decisions: state.decisions.filter(d => !d.choice).length};
-  $("#dNav").innerHTML = `<div class="dws"><span>Không gian</span><b><i class="ti ti-briefcase"></i>Freelance</b><small title="Chờ việc h11 (tách không gian) và h16 (chính sách dữ liệu công ty)">Công ty · chưa mở (h11, h16)</small></div>` +
+  $("#dNav").innerHTML = `<div class="dws"><span>Không gian</span>${state.khong_gian === "congty" ? `<b><i class="ti ti-building"></i>Công ty</b><small title="Máy này chạy không gian Công ty (config.local.json). Việc freelance làm ở máy nhà. Dữ liệu công ty theo h16.">Freelance · ở máy nhà</small>` : `<b><i class="ti ti-briefcase"></i>Freelance</b><small title="Không gian Công ty chạy ở máy công ty (config.local.json: khong_gian = congty), dữ liệu tách hẳn (h16)">Công ty · ở máy công ty</small>`}</div>` +
     PAGES.map(([k, n, ic], i) => `<button class="dnavb ${k === dPage ? "on" : ""}" data-page="${k}" title="${n} (${i + 1})"><i class="ti ${ic}"></i><span>${n}</span>${count[k] ? `<em class="${k === "decisions" ? "red" : ""}">${count[k]}</em>` : ""}</button>`).join("");
   $("#dTitle").textContent = PAGES.find(p => p[0] === dPage)[1];
   keepDrafts(() => { $("#dBody").innerHTML = DASH[dPage](); });

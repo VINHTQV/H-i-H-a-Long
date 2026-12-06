@@ -164,11 +164,24 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 AGENT_DIRS = {a: os.path.join(ROOT, "agents", a) for a in ("claude", "codex", "gemini")}   # không gian làm việc riêng
 DATA = os.path.join(ROOT, "data.json")
 EVENTS = os.path.join(ROOT, "events.jsonl")
-HOST, PORT = "127.0.0.1", 8765
+HOST, PORT = "127.0.0.1", int(os.environ.get("HOIQUAN_PORT", "8765"))
 LOCK = threading.Lock()
 AGENTS = ("claude", "codex", "gemini")
 AGENT_TIMEOUT = 300
 GEMINI_TIMEOUT = 1200   # Gemini (Antigravity) chạy nền: việc dài như sửa giao diện được tới 20 phút
+
+def read_cfg():
+    """config.local.json (không đưa lên git): {"khong_gian": "freelance" | "congty", "chu_hoi": "tên"}."""
+    try:
+        with open(os.path.join(ROOT, "config.local.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+CFG = read_cfg()
+KHONG_GIAN = "congty" if CFG.get("khong_gian") == "congty" else "freelance"
+CHU_HOI = str(CFG.get("chu_hoi") or "Trần Quốc Vinh")[:60]
 
 STATUS_LABEL = {"new": "chưa xem", "want": "muốn apply", "applied": "đã apply", "skip": "bỏ qua",
                 "todo": "chưa làm", "doing": "đang làm", "done": "xong"}
@@ -178,7 +191,16 @@ def now():
     return datetime.now().isoformat(timespec="seconds")
 
 
+def fresh_state():
+    """Bảng trống cho máy mới cài."""
+    return {"connects": 0, "decisions": [], "jobs": [], "tasks": [], "messages": [], "seq": 0, "msg_seq": 0,
+            "agents": {a: {"name": a.capitalize(), "enabled": True, "model": ""} for a in ("claude", "codex", "gemini")},
+            "typing": {}, "health": {}, "usage_count": {}}
+
+
 def load():
+    if not os.path.exists(DATA):
+        save(fresh_state())
     for _ in range(5):
         try:
             with open(DATA, encoding="utf-8") as f:
@@ -283,7 +305,7 @@ def apply_action(state, a):
             raise ValueError("cần tên hội quán")
         state["guild"] = {"name": name, "motto": str(a.get("motto", "")).strip()[:120],
                           "color": str(a.get("color", "#2f6fdf"))[:9], "emblem": str(a.get("emblem", "compass"))[:20],
-                          "master": "Trần Quốc Vinh"}
+                          "master": CHU_HOI}
         return f"Hội trưởng lập hội quán «{name}»" + (f" – khẩu hiệu: {state['guild']['motto']}" if state["guild"]["motto"] else "")
     if kind == "ask":
         return str(a.get("text", "")).strip()[:4000]
@@ -353,12 +375,21 @@ def workspace_note(agent):
     except OSError:
         memo = "(chưa có)"
     return f"""Không gian làm việc riêng của bạn: {d}
-- Bạn đọc được mọi file trong E:\\freelancers nhưng CHỈ được ghi file trong thư mục riêng này.
+- Bạn đọc được mọi file trong {WORKDIR} nhưng CHỈ được ghi file trong thư mục riêng này.
 - GHI_NHO.md trong đó là bộ nhớ dài hạn của bạn: khi có điều đáng nhớ (quyết định của Hội trưởng, việc đang dở), ghi thêm một dòng có ngày.
 - Báo cáo kết quả lưu vào bao_cao/<mã việc>.md (kết luận, bằng chứng, độ tin cậy) rồi nhắc đường dẫn trong câu trả lời; nháp để trong nhap/.
 GHI_NHO.md hiện tại:
 {memo}
 """
+
+
+def intro_note(name, agent):
+    ag = AG_RULE if agent == "gemini" else ""
+    if KHONG_GIAN == "congty":
+        return f"""Bạn là {name}, một thành viên trong nhóm trợ lý (Claude, Codex, Gemini) giúp Hội trưởng {CHU_HOI} làm việc chuyên môn trên máy công ty (không gian: Công ty).
+{ag}Dữ liệu công ty (h16): chỉ làm trên nội dung Hội trưởng đưa vào bảng hoặc chỉ rõ đường dẫn; không tự lục tài liệu nội bộ, không chép dữ liệu khách hàng, mật khẩu, khoá vào câu trả lời hay file báo cáo. Không chạy lệnh mạng. Việc freelance không làm ở máy này."""
+    return f"""Bạn là {name}, một thành viên trong nhóm trợ lý (Claude, Codex, Gemini) giúp anh Trần Quốc Vinh – GIS Specialist ở TP.HCM, 4+ năm kinh nghiệm (PostGIS, QGIS, ArcGIS, Python, CAD-to-GIS) – tìm việc freelance trên Upwork.
+{ag}CV và ghi chú nằm trong thư mục hiện tại (CV_Tran_Quoc_Vinh_Upwork_EN.html, CV_Tran_Quoc_Vinh.html, Upwork_Profile_Update.md, LinkedIn_Profile_Update.md). Không chạy lệnh mạng."""
 
 
 def build_prompt(state, agent):
@@ -371,8 +402,7 @@ def build_prompt(state, agent):
         who = "Hội trưởng Vinh" if m["from"] == "user" else state["agents"].get(m["from"], {}).get("name", m["from"])
         to = f" → {', '.join(m['to'])}" if m.get("to") else ""
         hist.append(f"{who}{to}: {m['text']}")
-    return f"""Bạn là {name}, một thành viên trong nhóm trợ lý (Claude, Codex, Gemini) giúp anh Trần Quốc Vinh – GIS Specialist ở TP.HCM, 4+ năm kinh nghiệm (PostGIS, QGIS, ArcGIS, Python, CAD-to-GIS) – tìm việc freelance trên Upwork.
-{AG_RULE if agent == "gemini" else ""}CV và ghi chú nằm trong thư mục hiện tại (CV_Tran_Quoc_Vinh_Upwork_EN.html, CV_Tran_Quoc_Vinh.html, Upwork_Profile_Update.md, LinkedIn_Profile_Update.md). Không chạy lệnh mạng.
+    return f"""{intro_note(name, agent)}
 {workspace_note(agent)}
 {so_note()}
 
@@ -819,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _state_json(self, state):
-        return json.dumps({**state, "available": agent_available()}, ensure_ascii=False)
+        return json.dumps({**state, "available": agent_available(), "khong_gian": KHONG_GIAN}, ensure_ascii=False)
 
     def _json_body(self):
         n = int(self.headers.get("Content-Length") or 0)

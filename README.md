@@ -8,3 +8,12 @@ Bảng làm việc cục bộ cho một nhóm trợ lý AI (Claude, Codex, Gemin
 - `CLAUDE.md`, `QUY_TAC_DEV.md`: luật và quy trình cho agent; `nap_so.py` nạp sổ ghi chép vào ngữ cảnh.
 
 Chạy: `python server.py` rồi mở http://127.0.0.1:8765.
+
+## Cài trên máy khác (vd máy công ty)
+
+1. Cài Python 3 (tick "Add python.exe to PATH").
+2. Tải ZIP repo, giải nén vào một thư mục riêng, vd `%USERPROFILE%\HoiQuan\` (để thư mục `quanly` nằm trong đó).
+3. Chạy `CAI_DAT.bat`: tạo thư mục agent, hỏi máy này là Công ty hay Freelance (ghi `config.local.json`), tạo lối tắt "Hoi quan" trên Desktop, kiểm Codex/Antigravity.
+4. Mở bảng bằng lối tắt. Tự đăng nhập Codex, Antigravity, Claude.
+
+`config.local.json`: `{"khong_gian": "congty"}` thì agent làm việc chuyên môn, không đụng việc freelance và theo luật dữ liệu công ty; mặc định là `freelance`. Mỗi máy giữ `data.json` riêng, dữ liệu hai không gian không trộn.
