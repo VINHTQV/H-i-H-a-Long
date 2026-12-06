@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -163,6 +164,10 @@ WORKDIR = os.path.dirname(ROOT)  # E:\freelancers – để Codex/Gemini đọc 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 AGENT_DIRS = {a: os.path.join(ROOT, "agents", a) for a in ("claude", "codex", "gemini")}   # không gian làm việc riêng
 DATA = os.path.join(ROOT, "data.json")
+DU_AN = os.path.join(os.path.dirname(ROOT), "du_an")   # thư mục dự án cho nhiệm vụ đã nhận (ngoài repo, không lên git)
+UPLOADS = os.path.join(ROOT, "uploads")   # tệp Hội trưởng gửi vào bàn tròn (không đưa lên git)
+UPLOAD_MAX = 25 * 1024 * 1024
+IMG_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 EVENTS = os.path.join(ROOT, "events.jsonl")
 HOST, PORT = "127.0.0.1", int(os.environ.get("HOIQUAN_PORT", "8765"))
 LOCK = threading.Lock()
@@ -182,6 +187,8 @@ def read_cfg():
 CFG = read_cfg()
 KHONG_GIAN = "congty" if CFG.get("khong_gian") == "congty" else "freelance"
 CHU_HOI = str(CFG.get("chu_hoi") or "Trần Quốc Vinh")[:60]
+if KHONG_GIAN == "congty":   # máy công ty: thư viện báo cáo chỉ đọc trong quanly/, không lục thư mục khác
+    MD_BASE = os.path.realpath(ROOT)
 
 STATUS_LABEL = {"new": "chưa xem", "want": "muốn apply", "applied": "đã apply", "skip": "bỏ qua",
                 "todo": "chưa làm", "doing": "đang làm", "done": "xong"}
@@ -195,7 +202,7 @@ def fresh_state():
     """Bảng trống cho máy mới cài."""
     return {"connects": 0, "decisions": [], "jobs": [], "tasks": [], "messages": [], "seq": 0, "msg_seq": 0,
             "agents": {a: {"name": a.capitalize(), "enabled": True, "model": ""} for a in ("claude", "codex", "gemini")},
-            "typing": {}, "health": {}, "usage_count": {}}
+            "typing": {}, "health": {}, "usage_count": {}, "watch": {"on": True}}
 
 
 def load():
@@ -256,16 +263,30 @@ def visible_to(m, agent):
 
 
 def reply_audience(state, agent):
-    """Người được thấy câu trả lời của agent = người nhận của tin mới nhất gửi tới agent đó.
-    None nghĩa là tin chung (cả hội thấy)."""
-    for m in reversed(state["messages"]):
+    """Người được thấy câu trả lời của agent.
+    Một lượt có thể gộp nhiều tin chưa trả lời (tin riêng lẫn tin chung), nên lấy GIAO của phạm vi các tin đó:
+    câu trả lời không bao giờ lộ ra rộng hơn tin hẹp nhất trong lượt. None = tin chung (cả hội thấy)."""
+    msgs = state["messages"]
+    last = max((i for i, m in enumerate(msgs) if m.get("from") == agent), default=-1)
+    auds = []
+    for m in msgs[last + 1:]:
         if m.get("from") not in ("user", "claude") or m.get("from") == agent:
             continue
         to = m.get("to") or (["claude"] if m.get("from") == "user" else [])
         if agent in to:
-            aud = sorted(set(m.get("audience") or to))
-            return None if set(aud) >= set(AGENTS) else aud
-    return None
+            auds.append(set(m.get("audience") or to))
+    if not auds:   # không còn tin chờ: theo tin mới nhất gửi tới agent như trước
+        for m in reversed(msgs):
+            if m.get("from") not in ("user", "claude") or m.get("from") == agent:
+                continue
+            to = m.get("to") or (["claude"] if m.get("from") == "user" else [])
+            if agent in to:
+                auds = [set(m.get("audience") or to)]
+                break
+    if not auds:
+        return None
+    aud = set.intersection(*auds) | {agent}
+    return None if aud >= set(AGENTS) else sorted(aud)
 
 
 def find(items, item_id):
@@ -281,8 +302,8 @@ def apply_action(state, a):
     if kind == "decide":
         d = find(state["decisions"], a["id"])
         d["choice"] = a.get("value")
-        if "note" in a:
-            d["note"] = str(a["note"])[:2000]
+        if str(a.get("note") or "").strip():   # ghi chú trống không xoá ghi chú đã lưu
+            d["note"] = str(a["note"]).strip()[:2000]
         label = next((o["label"] for o in d["options"] if o["value"] == d["choice"]), d["choice"])
         text = f"Chốt «{d['question']}» → {label}" if d["choice"] else f"Ý kiến về «{d['question']}» (chưa chọn mức)"
         if d.get("note"):
@@ -291,7 +312,13 @@ def apply_action(state, a):
     if kind == "job":
         j = find(state["jobs"], a["id"])
         j["status"] = a["status"]
-        return f"Job «{j.get('title_vi') or j['title']}» → {STATUS_LABEL.get(j['status'], j['status'])}"
+        made = ensure_job_folder(j) if j["status"] in ("want", "applied") else False
+        return f"Job «{j.get('title_vi') or j['title']}» → {STATUS_LABEL.get(j['status'], j['status'])}" + \
+            (f" · đã tạo thư mục dự án {j['folder']}" if made else "")
+    if kind == "jobfolder":
+        j = find(state["jobs"], a["id"])
+        made = ensure_job_folder(j)
+        return f"Thư mục dự án cho «{j.get('title_vi') or j['title']}»: {j['folder']}" + ("" if made else " (đã có)")
     if kind == "task":
         t = find(state["tasks"], a["id"])
         t["status"] = a["status"]
@@ -349,7 +376,7 @@ def agent_available():
 
 
 AG_RULE = ("Bạn đang chạy trong Google Antigravity. KHÔNG dùng công cụ chạy lệnh (run_command). "
-           "Chỉ được tạo/sửa file bên trong thư mục riêng của bạn (xem dưới); tuyệt đối không ghi chỗ khác. "
+           "Chỉ được tạo/sửa file bên trong thư mục riêng của bạn (xem dưới) và trong thư mục dự án du_an/; tuyệt đối không ghi chỗ khác. "
            "Thông tin cần thiết đã có ngay trong tin này; chỉ đọc file khi thật cần.\n")
 
 
@@ -375,12 +402,110 @@ def workspace_note(agent):
     except OSError:
         memo = "(chưa có)"
     return f"""Không gian làm việc riêng của bạn: {d}
-- Bạn đọc được mọi file trong {WORKDIR} nhưng CHỈ được ghi file trong thư mục riêng này.
+- Bạn đọc được mọi file trong {WORKDIR} nhưng CHỈ được ghi file trong thư mục riêng này và trong thư mục dự án {DU_AN}.
 - GHI_NHO.md trong đó là bộ nhớ dài hạn của bạn: khi có điều đáng nhớ (quyết định của Hội trưởng, việc đang dở), ghi thêm một dòng có ngày.
 - Báo cáo kết quả lưu vào bao_cao/<mã việc>.md (kết luận, bằng chứng, độ tin cậy) rồi nhắc đường dẫn trong câu trả lời; nháp để trong nhap/.
 GHI_NHO.md hiện tại:
 {memo}
 """
+
+
+def slug(t):
+    t = unicodedata.normalize("NFKD", str(t or "").replace("đ", "d").replace("Đ", "D"))
+    t = "".join(c for c in t if not unicodedata.combining(c)).lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:40].strip("-") or "du-an"
+
+
+def job_folder_full(j):
+    if not j.get("folder"):
+        return None
+    full = os.path.realpath(os.path.join(os.path.dirname(ROOT), j["folder"]))
+    return full if full.startswith(os.path.realpath(DU_AN) + os.sep) else None
+
+
+def ensure_job_folder(j):
+    """Nhận nhiệm vụ: tạo du_an/<id>-<tên>/ gồm yeu_cau/ (khách gửi), lam/ (đang làm), giao_khach/ (bản giao), README, NHAT_KY.
+    Trả về True nếu vừa tạo mới."""
+    full = job_folder_full(j)
+    if full and os.path.isdir(full):
+        return False
+    full = os.path.join(DU_AN, f"{safe_name(j['id'])}-{slug(j.get('title') or j['id'])}")
+    for sub in ("yeu_cau", "lam", "giao_khach"):
+        os.makedirs(os.path.join(full, sub), exist_ok=True)
+    link = j.get("url") if str(j.get("url", "")).startswith("https://www.upwork.com/") else \
+        "https://www.upwork.com/nx/search/jobs/?q=" + re.sub(r"\s+", "+", j.get("title", ""))
+    readme = os.path.join(full, "README.md")
+    if not os.path.exists(readme):
+        with open(readme, "w", encoding="utf-8") as f:
+            f.write(f"""# {j.get('title_vi') or j.get('title')}
+
+- Mã: {j['id']} · Nhận ngày {datetime.now().strftime('%d/%m/%Y %H:%M')}
+- Tên gốc: {j.get('title', '')}
+- Thù lao: {j.get('pay', '')} · Cấp độ: {j.get('level', '')} · Hợp vì: {j.get('why', '')}
+- Upwork: {link}
+
+## Cách dùng thư mục
+- `yeu_cau/`: mô tả gốc, tệp khách gửi, ảnh chụp yêu cầu.
+- `lam/`: dữ liệu và mã đang làm, bản nháp.
+- `giao_khach/`: chỉ bản cuối đã kiểm, Hội trưởng tự gửi khách.
+- `NHAT_KY.md`: mỗi mốc một dòng (ngày, việc, ai làm, kết quả).
+
+Không đưa dữ liệu công ty vào đây (h16). Không ghi mật khẩu, khoá.
+""")
+        with open(os.path.join(full, "NHAT_KY.md"), "w", encoding="utf-8") as f:
+            f.write(f"# Nhật ký {j['id']}\n\n- {datetime.now().strftime('%d/%m %H:%M')}, Hội trưởng nhận nhiệm vụ, tạo thư mục.\n")
+    j["folder"] = os.path.relpath(full, os.path.dirname(ROOT))
+    return True
+
+
+def folder_files(full, limit=200):
+    out = []
+    for dp, dirs, files in os.walk(full):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if dp.count(os.sep) - full.count(os.sep) >= 3:
+            dirs[:] = []
+        for fn in sorted(files):
+            p = os.path.join(dp, fn)
+            out.append({"path": os.path.relpath(p, full).replace(os.sep, "/"), "size": os.path.getsize(p), "mtime": os.path.getmtime(p)})
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def projects_note(state):
+    rows = [f"- {j['id']} «{j.get('title_vi') or j['title']}»: {job_folder_full(j)}" for j in state["jobs"] if job_folder_full(j)]
+    if not rows:
+        return ""
+    return ("Dự án đang làm (mỗi nhiệm vụ đã nhận có một thư mục; đọc yeu_cau/ trước khi làm, xem README và NHAT_KY.md). "
+            "Bạn được GHI vào thư mục dự án: làm trong lam/, mỗi mốc thêm 1 dòng NHAT_KY.md (ngày, việc, tên bạn, kết quả); "
+            "giao_khach/ chỉ để bản cuối đã kiểm; không xoá hay sửa tệp trong yeu_cau/ (đồ khách gửi); không ghi mật khẩu, dữ liệu công ty:\n"
+            + "\n".join(rows) + "\n")
+
+
+def safe_name(name):
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip() or "tep"
+    base = re.sub(r"[^\w.\- ]", "_", base).strip(" .") or "tep"
+    return base[-100:]
+
+
+def clean_files(files):
+    """Chỉ giữ tệp thật nằm trong uploads/ (danh sách do trình duyệt gửi kèm tin)."""
+    out = []
+    for f in (files or [])[:10]:
+        url = str((f or {}).get("url", ""))
+        if not url.startswith("/uploads/"):
+            continue
+        full = os.path.realpath(os.path.join(UPLOADS, url[len("/uploads/"):]))
+        if not full.startswith(os.path.realpath(UPLOADS) + os.sep) or not os.path.isfile(full):
+            continue
+        out.append({"name": safe_name(f.get("name")), "url": url, "path": full,
+                    "size": os.path.getsize(full), "image": os.path.splitext(full)[1].lower() in IMG_TYPES})
+    return out
+
+
+def files_note(m):
+    fs = m.get("files") or []
+    return (" [Tệp đính kèm, đọc tại: " + "; ".join(f["path"] for f in fs) + "]") if fs else ""
 
 
 def intro_note(name, agent):
@@ -401,10 +526,10 @@ def build_prompt(state, agent):
     for m in [m for m in state["messages"][-60:] if visible_to(m, agent)][-14:]:
         who = "Hội trưởng Vinh" if m["from"] == "user" else state["agents"].get(m["from"], {}).get("name", m["from"])
         to = f" → {', '.join(m['to'])}" if m.get("to") else ""
-        hist.append(f"{who}{to}: {m['text']}")
+        hist.append(f"{who}{to}: {m['text']}{files_note(m)}")
     return f"""{intro_note(name, agent)}
 {workspace_note(agent)}
-{so_note()}
+{projects_note(state)}{so_note()}
 
 Quy tắc trả lời:
 - Viết tiếng Việt, ngắn gọn, đi thẳng vào việc. Proposal/nội dung gửi khách thì viết tiếng Anh.
@@ -439,12 +564,12 @@ def build_delta(state, agent):
     for m in new:
         who = "Hội trưởng Vinh" if m["from"] == "user" else state["agents"].get(m["from"], {}).get("name", m["from"])
         to = f" → {', '.join(m['to'])}" if m.get("to") else ""
-        hist.append(f"{who}{to}: {m['text']}")
+        hist.append(f"{who}{to}: {m['text']}{files_note(m)}")
     pend = [f"- {d['question']} → {d.get('choice') or 'CHƯA CHỐT'}" for d in state["decisions"]]
     return f"""[Bàn tròn Hội quán – lượt mới]
 {AG_RULE if agent == "gemini" else ""}Nhắc lại: vẫn theo quy tắc ở đầu luồng này (tiếng Việt, ngắn gọn, chỉ ghi file trong thư mục riêng {AGENT_DIRS[agent]}, được phản biện, Hội trưởng quyết).
 Bảng việc đầy đủ (job, việc hội) nằm ở quanly/data.json – đọc khi cần, đừng sửa.
-{so_note()}
+{projects_note(state)}{so_note()}
 
 Sắc lệnh:
 {chr(10).join(pend)}
@@ -477,13 +602,16 @@ def run_codex(prompt, model, thread=None):
     """Trả về (câu trả lời, loại sự cố hoặc None).
     Codex làm việc trong MỘT luồng lâu dài: lượt đầu tạo luồng mới (hiện trong app Codex như luồng của người dùng),
     các lượt sau "exec resume" đúng luồng đó nên Codex nhớ ngữ cảnh.
-    Sandbox workspace-write với thư mục làm việc = quanly/agents/codex: đọc mọi nơi, chỉ ghi được trong thư mục đó."""
+    Sandbox workspace-write với thư mục làm việc = quanly/agents/codex: đọc mọi nơi, chỉ ghi được trong thư mục đó
+    và trong du_an/ (thư mục dự án, Hội trưởng cho phép 06/12)."""
     out = os.path.join(tempfile.gettempdir(), f"quanly_codex_{time.time_ns()}.txt")
+    os.makedirs(DU_AN, exist_ok=True)
+    roots = f"sandbox_workspace_write.writable_roots=['{os.path.realpath(DU_AN)}']"   # chuỗi TOML nháy đơn: không cần thoát dấu gạch chéo
     if thread:
-        cmd = [CODEX, "exec", "resume", thread, "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-o", out]
+        cmd = [CODEX, "exec", "resume", thread, "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-c", roots, "-o", out]
     else:
         cmd = [CODEX, "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", AGENT_DIRS["codex"],
-               "--thread-source", "user", "-o", out]
+               "-c", roots, "--thread-source", "user", "-o", out]
     if model:
         cmd += ["-m", model]
     cmd.append("-")
@@ -519,6 +647,29 @@ def run_codex(prompt, model, thread=None):
         update(drop)
         last += " (luồng cũ không còn, lượt sau Codex sẽ mở luồng mới)"
     return "Codex không trả lời được: " + last, classify(err)
+
+
+def tailscale_name():
+    """Tên máy trong mạng Tailscale riêng của Hội trưởng (vd desktop-x.tailXXXX.ts.net), để điện thoại mở bảng qua tailscale serve."""
+    exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
+    if not os.path.isfile(exe) and not shutil.which("tailscale"):
+        return None
+    try:
+        p = subprocess.run([exe, "status", "--json"], capture_output=True, timeout=5, creationflags=NOWINDOW)
+        return (json.loads(p.stdout.decode("utf-8", "replace")).get("Self") or {}).get("DNSName", "").rstrip(".") or None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def allowed_origins():
+    """Nguồn được gửi lệnh: chính máy, tên Tailscale của máy (chỉ thiết bị trong mạng riêng mới tới được), và "origins" trong config.local.json."""
+    out = {f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"}
+    ts = tailscale_name()
+    if ts:
+        short = ts.split(".")[0]
+        out |= {f"http://{ts}", f"https://{ts}", f"http://{short}"}
+    out |= {str(o).rstrip("/") for o in CFG.get("origins", []) if str(o).startswith(("http://", "https://"))}
+    return out
 
 
 def find_antigravity():
@@ -851,6 +1002,47 @@ class Handler(BaseHTTPRequestHandler):
     def _state_json(self, state):
         return json.dumps({**state, "available": agent_available(), "khong_gian": KHONG_GIAN}, ensure_ascii=False)
 
+    def _upload(self):
+        from urllib.parse import urlparse, parse_qs
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > UPLOAD_MAX:
+            return self._send(413, '{"error":"tệp trống hoặc quá 25 MB"}')
+        name = safe_name(parse_qs(urlparse(self.path).query).get("name", ["tep"])[0])
+        day = datetime.now().strftime("%Y-%m-%d")
+        os.makedirs(os.path.join(UPLOADS, day), exist_ok=True)
+        stored = datetime.now().strftime("%H%M%S-") + name
+        full = os.path.join(UPLOADS, day, stored)
+        k = 1
+        while os.path.exists(full):
+            k += 1
+            full = os.path.join(UPLOADS, day, f"{k}-{stored}")
+        data = self.rfile.read(n)
+        with open(full, "wb") as f:
+            f.write(data)
+        url = "/uploads/" + day + "/" + os.path.basename(full)
+        return self._send(200, json.dumps({"name": name, "url": url, "size": len(data),
+                                           "image": os.path.splitext(full)[1].lower() in IMG_TYPES}, ensure_ascii=False))
+
+    def _serve_upload(self):
+        from urllib.parse import unquote, urlparse
+        rel = unquote(urlparse(self.path).path)[len("/uploads/"):]
+        full = os.path.realpath(os.path.join(UPLOADS, rel))
+        if not full.startswith(os.path.realpath(UPLOADS) + os.sep) or not os.path.isfile(full):
+            return self._send(404, '{"error":"not found"}')
+        with open(full, "rb") as f:
+            data = f.read()
+        ext = os.path.splitext(full)[1].lower()
+        self.send_response(200)
+        # Chỉ ảnh mới hiện trực tiếp; tệp khác (kể cả html, svg) luôn tải về để không chạy mã trong trang bảng.
+        self.send_header("Content-Type", IMG_TYPES.get(ext, "application/octet-stream"))
+        if ext not in IMG_TYPES:
+            self.send_header("Content-Disposition", "attachment")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def _json_body(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n > 100_000:
@@ -858,6 +1050,8 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b"{}")
 
     def do_GET(self):
+        if self.path.startswith("/uploads/"):
+            return self._serve_upload()
         if self.path.startswith("/api/state"):
             with LOCK:
                 return self._send(200, self._state_json(load()))
@@ -865,6 +1059,15 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 counts = load().get("usage_count", {})
             return self._send(200, json.dumps(usage_report(counts), ensure_ascii=False))
+        if self.path.startswith("/api/jobfiles?"):
+            from urllib.parse import urlparse, parse_qs
+            jid = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+            with LOCK:
+                j = next((x for x in load()["jobs"] if x.get("id") == jid), None)
+            full = job_folder_full(j) if j else None
+            if not full or not os.path.isdir(full):
+                return self._send(404, '{"error":"chưa có thư mục"}')
+            return self._send(200, json.dumps({"folder": full, "files": folder_files(full)}, ensure_ascii=False))
         if self.path.startswith("/api/mdlist"):
             return self._send(200, json.dumps({"files": md_list()}, ensure_ascii=False))
         if self.path.startswith("/api/md?"):
@@ -886,7 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
             if full.startswith(base + os.sep) and ext in types and os.path.isfile(full):
                 with open(full, "rb") as f:
                     return self._send(200, f.read(), types[ext])
-        if self.path.startswith("/thu/gemini/"):
+        if self.path.startswith("/thu/gemini/") and KHONG_GIAN != "congty":   # bản thử dùng chung API: không bật ở máy công ty
             # Bản thử giao diện Gemini tự làm trong thư mục riêng – xem song song, không đụng web/ thật.
             base = os.path.realpath(os.path.join(AGENT_DIRS["gemini"], "nhap", "web"))
             rel = self.path.split("?", 1)[0][len("/thu/gemini/"):] or "index.html"
@@ -908,12 +1111,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # Chỉ nhận yêu cầu từ chính trang này (chặn trang web khác gửi lén tới localhost).
         origin = self.headers.get("Origin")
-        if origin and origin not in (f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"):
+        if origin and origin not in ORIGINS:
             return self._send(403, '{"error":"origin"}')
         try:
+            if self.path.startswith("/api/upload"):
+                return self._upload()
             body = self._json_body()
             if self.path == "/api/action":
                 to = [a for a in (body.get("to") or ["claude"]) if a in AGENTS] or ["claude"]
+                files = clean_files(body.get("files")) if body.get("kind") == "ask" else []
+                if files and not str(body.get("text", "")).strip():
+                    body["text"] = "📎 " + ", ".join(f["name"] for f in files)
 
                 def fn(state):
                     text = apply_action(state, body)
@@ -921,8 +1129,10 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("trống")
                     state["seq"] = state.get("seq", 0) + 1
                     seq = state["seq"]
-                    state["messages"].append({"from": "user", "time": now(), "text": text, "seq": seq,
-                                              "kind": body.get("kind"), "to": to})
+                    msg = {"from": "user", "time": now(), "text": text, "seq": seq, "kind": body.get("kind"), "to": to}
+                    if files:
+                        msg["files"] = files
+                    state["messages"].append(msg)
                     with open(EVENTS, "a", encoding="utf-8") as f:
                         f.write(json.dumps({"seq": seq, "time": now(), "kind": body.get("kind"), "to": to,
                                             "text": text}, ensure_ascii=False) + "\n")
@@ -932,7 +1142,38 @@ class Handler(BaseHTTPRequestHandler):
                     if a in QUEUES:
                         QUEUES[a].put(1)
                 return self._send(200, self._state_json(state))
+            if self.path == "/api/openfolder":   # mở thư mục dự án trong Explorer (chỉ thư mục trong du_an/)
+                with LOCK:
+                    j = next((x for x in load()["jobs"] if x.get("id") == body.get("id")), None)
+                full = job_folder_full(j) if j else None
+                if not full or not os.path.isdir(full):
+                    return self._send(404, '{"error":"chưa có thư mục"}')
+                sub = os.path.realpath(os.path.join(full, str(body.get("sub") or "")))
+                os.startfile(sub if sub.startswith(full) and os.path.isdir(sub) else full)
+                return self._send(200, '{"ok":true}')
+            if self.path == "/api/watch":   # công tắc phiên Claude trực bàn tròn (cho_lenh.py đọc watch.on)
+                on = bool(body.get("on"))
+
+                def set_watch(state):
+                    state["watch"] = {"on": on, "time": now()}
+                state, _ = update(set_watch)
+                with open(EVENTS, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"time": now(), "kind": "watch", "on": on}, ensure_ascii=False) + "\n")
+                return self._send(200, self._state_json(state))
+            if self.path == "/api/aitask":   # Hội trưởng đánh dấu một lệnh đã giao là xong / mở lại (không thêm tin vào bàn tròn)
+                seq, done = int(body.get("seq")), bool(body.get("done"))
+
+                def mark_done(state):
+                    m = next((m for m in state["messages"] if m.get("from") == "user" and m.get("seq") == seq), None)
+                    if not m:
+                        raise KeyError(seq)
+                    m["ai_done"] = done
+                    m["ai_done_time"] = now() if done else None
+                state, _ = update(mark_done)
+                return self._send(200, self._state_json(state))
             if self.path in ("/api/claude", "/api/agent"):
+                if self.headers.get("Origin"):   # điểm này cho claude.py chạy trên máy, trình duyệt không được gửi thay agent
+                    return self._send(403, '{"error":"chỉ agent trên máy được gửi"}')
                 agent = body.get("from", "claude")
                 if agent not in AGENTS:
                     raise ValueError("from không hợp lệ")
@@ -948,6 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 CODEX = find_codex()
+ORIGINS = allowed_origins()
 
 if __name__ == "__main__":
     update(lambda s: s.__setitem__("typing", {}))   # update() cũng đánh số các tin cũ chưa có id

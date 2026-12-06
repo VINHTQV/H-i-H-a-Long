@@ -18,3 +18,5 @@ agents/*/*
 # Sổ ghi chép riêng (luật ngữ cảnh) và ghi chú nội bộ
 notes/
 .cowork/
+uploads/
+.cho_lenh_seq
