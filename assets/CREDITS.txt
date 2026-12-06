@@ -1,0 +1,11 @@
+Nguồn tài nguyên tải về (miễn phí, giấy phép CC0 – dùng tự do, không cần ghi công)
+
+assets/sky/*.jpg – ảnh bầu trời 360° từ Poly Haven (https://polyhaven.com), giấy phép CC0.
+  day.jpg     ← Kloofendal 48d Partly Cloudy (Pure Sky)
+  sunset.jpg  ← Belfast Sunset (Pure Sky)
+  night.jpg   ← Rogland Clear Night
+  winter.jpg  ← Kloofendal Overcast (Pure Sky)
+  dusk.jpg    ← Qwantani Dusk 2 (Pure Sky)
+Đã thu nhỏ còn 2048x1024 để trang tải nhanh.
+
+Mặt khối pixel, rồng, nhân vật: tự vẽ bằng code trong index.html.

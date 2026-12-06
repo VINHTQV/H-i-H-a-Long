@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hội quán freelance</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Grenze+Gotisch:wght@600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","marked":"https://cdn.jsdelivr.net/npm/marked@15.0.7/lib/marked.esm.js","dompurify":"https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.es.mjs"}}
+</script>
+</head>
+<body>
+<div id="scene"></div>
+<div id="labels"></div>
+
+<div class="dash" id="dash">
+  <nav class="dside" aria-label="Điều hướng bảng điều khiển">
+    <div class="dbrand"><img id="dLogo" alt="Huy hiệu rồng lửa"><div><b class="fantasy" id="dName">Hội quán</b><small>Bảng điều khiển</small></div></div>
+    <div class="dnav" id="dNav"></div>
+    <div class="dslot" id="dUsageSlot"></div>
+  </nav>
+  <main class="dmain">
+    <header class="dhead">
+      <h1 id="dTitle">Tổng quan</h1>
+      <button class="dsearch" id="dSearch" title="Tìm nhanh (Ctrl K)"><i class="ti ti-search"></i><span>Tìm nhiệm vụ, việc, báo cáo…</span><kbd>Ctrl K</kbd></button>
+      <div class="dlive"><span class="dot" id="dDot"></span><span id="dLive">Đang kết nối…</span></div>
+      <button class="dbtn" data-ui="world" title="Cảnh 3D hội quán (V)"><i class="ti ti-cube"></i>Cảnh 3D <kbd>V</kbd></button>
+      <button class="dbtn" id="dChat" data-ui="chat" title="Bàn tròn (C)"><i class="ti ti-messages"></i>Bàn tròn <span class="dbadge" id="dChatN"></span></button>
+    </header>
+    <div class="dbody" id="dBody"></div>
+  </main>
+</div>
+
+<div class="hud">
+  <div class="logo"><img id="logoImg" alt="Huy hiệu rồng lửa"></div>
+  <div><h1 class="fantasy" id="gName">Hội quán</h1><div class="motto" id="gMotto">Hội trưởng: Trần Quốc Vinh</div></div>
+  <div class="chips" id="chips"></div>
+  <div class="live"><span class="dot" id="dot"></span><span id="liveText">Đang kết nối…</span></div>
+</div>
+
+<aside class="panel left" id="left">
+  <div class="tabs">
+    <button class="tab on" data-tab="quests"><i class="ti ti-clipboard-list"></i>Bảng nhiệm vụ</button>
+    <button class="tab" data-tab="decrees"><i class="ti ti-crown"></i>Sắc lệnh <span class="n" id="decN"></span></button>
+    <button class="tab" data-tab="tasks"><i class="ti ti-checklist"></i>Việc hội</button>
+    <button class="pclose" data-ui="closeLeft" aria-label="Đóng bảng" title="Đóng bảng (Q)"><i class="ti ti-x"></i></button>
+  </div>
+  <div class="body" id="leftBody"></div>
+</aside>
+
+<aside class="panel right" id="right">
+  <header><div class="face user"><i class="ti ti-flame" style="font-size:17px;vertical-align:0"></i></div><div><h2 class="fantasy">Bàn tròn hội quán</h2><small id="chatSub">Đang kết nối…</small></div><button class="hbtn" id="mdLib" title="Thư viện báo cáo .md"><i class="ti ti-books"></i>Báo cáo</button><button class="pclose" data-ui="closeChat" aria-label="Thu gọn bàn tròn" title="Thu gọn (C)"><i class="ti ti-x"></i></button></header>
+  <div class="members" id="members"></div>
+  <div class="msgs" id="msgs"></div>
+  <div class="quick">
+    <button data-q="Cả nhóm: nên nhận nhiệm vụ nào trước với {connects} Connects?">Chọn nhiệm vụ</button>
+    <button data-q="Viết proposal cho nhiệm vụ hạng S">Viết proposal</button>
+    <button data-q="Hướng dẫn xác minh danh tính trên Upwork">Xác minh ID</button>
+  </div>
+  <div class="composer"><div class="atmenu hide" id="atMenu" role="listbox" aria-label="Gọi tên thành viên"></div><button class="atbtn" id="atBtn" type="button" title="Gọi tên thành viên (@)" aria-label="Gọi tên thành viên">@</button><textarea id="input" rows="1" placeholder="Ra lệnh… gõ @ để gọi tên"></textarea><button class="send" id="send" aria-label="Gửi"><i class="ti ti-send"></i></button></div>
+</aside>
+
+<div class="usage" id="usage">
+  <button class="uhead" id="uToggle" title="Thu gọn / mở rộng"><i class="ti ti-battery-3"></i><b>Sức lực hội viên</b><span id="uTip"></span><i class="ti ti-chevron-down uchev"></i></button>
+  <div class="ubody" id="uBody"><div class="urow">Đang đọc hạn mức…</div></div>
+</div>
+<div class="dock" id="dock">
+  <button data-ui="dash" title="Bảng điều khiển (V)"><i class="ti ti-layout-dashboard"></i><span class="lb">Bảng điều khiển</span></button>
+  <button data-ui="quests" title="Bảng nhiệm vụ (Q)"><i class="ti ti-layout-sidebar-left-expand"></i><span class="lb">Nhiệm vụ</span></button>
+  <button data-ui="chat" title="Bàn tròn (C)"><i class="ti ti-messages"></i><span class="lb">Bàn tròn</span></button>
+  <button data-cam="all" title="Toàn cảnh"><i class="ti ti-map-2"></i><span class="lb">Toàn cảnh</span></button>
+  <button data-cam="guild" title="Bay tới hội quán"><i class="ti ti-building-castle"></i><span class="lb">Hội quán</span></button>
+  <button data-cam="board" title="Bay tới bảng nhiệm vụ"><i class="ti ti-clipboard-list"></i><span class="lb">Bảng NV</span></button>
+  <button data-ui="scenic" title="Ngắm cảnh (H)"><i class="ti ti-photo"></i><span class="lb">Ngắm cảnh</span></button>
+  <button data-ui="theme" title="Đổi bản đồ (M)"><i class="ti ti-palette"></i><span class="lb">Bản đồ</span></button>
+  <button data-ui="help" title="Phím tắt (?)"><i class="ti ti-help"></i><span class="lb">?</span></button>
+</div>
+<div class="thmenu hide" id="thMenu"></div>
+<button class="fab" id="chatFab" data-ui="chat" hidden aria-label="Mở bàn tròn"><i class="ti ti-messages"></i><span class="badge"></span></button>
+<div class="scenicbar" id="scenicBar">
+  <button data-sc="exit"><i class="ti ti-arrow-back-up"></i>Thoát <kbd>Esc</kbd></button>
+  <button data-sc="fly" id="scFly"><i class="ti ti-rotate-360"></i>Tự bay</button>
+  <button data-sc="labels" id="scLbl"><i class="ti ti-tag"></i>Nhãn</button>
+  <button data-sc="theme"><i class="ti ti-palette"></i>Bản đồ <kbd>M</kbd></button>
+  <button data-sc="shot"><i class="ti ti-camera"></i>Chụp ảnh</button>
+</div>
+<div class="hint">Kéo chuột để xoay · cuộn để phóng to · bấm vào công trình hoặc thành viên</div>
+<div class="lostbar hide" id="lostBar"><i class="ti ti-plug-connected-x"></i><span><b>Mất kết nối với server hội quán.</b> Có thể cửa sổ server đã tắt hoặc máy vừa ngủ. Mở lại file Mo_quan_ly.bat, trang sẽ tự kết nối lại.</span></div>
+<div class="toast" id="toast"><i class="ti ti-flame"></i><span></span></div>
+
+<div class="modal hide" id="mdView">
+  <div class="mdview">
+    <header><i class="ti ti-file-text"></i><b id="mdTitle">Báo cáo</b><button class="hbtn" data-lib="1" title="Thư viện báo cáo"><i class="ti ti-books"></i></button><button class="hbtn" id="mdClose" aria-label="Đóng"><i class="ti ti-x"></i></button></header>
+    <div class="mdc mdbody" id="mdBody"></div>
+  </div>
+</div>
+<div class="modal hide" id="help">
+  <div class="helpbox">
+    <h2 class="fantasy"><i class="ti ti-keyboard"></i>Phím tắt hội quán<button class="pclose" data-close="help" aria-label="Đóng"><i class="ti ti-x"></i></button></h2>
+    <table>
+      <tr><td><kbd>Ctrl</kbd> <kbd>K</kbd></td><td>Tìm nhanh nhiệm vụ, việc, sắc lệnh, báo cáo, lệnh</td></tr>
+      <tr><td><kbd>V</kbd></td><td>Đổi giữa Bảng điều khiển và Cảnh 3D</td></tr>
+      <tr><td><kbd>1</kbd> … <kbd>6</kbd></td><td>Bảng điều khiển: Tổng quan / Nhiệm vụ / Việc hội / Sắc lệnh / Nhật ký / Báo cáo. Cảnh 3D: 1–3 mở tab Bảng nhiệm vụ / Sắc lệnh / Việc hội</td></tr>
+      <tr><td><kbd>Q</kbd></td><td>Cảnh 3D: ẩn/hiện bảng nhiệm vụ · Bảng điều khiển: tới trang Nhiệm vụ</td></tr>
+      <tr><td><kbd>C</kbd></td><td>Ẩn/hiện bàn tròn</td></tr>
+      <tr><td><kbd>/</kbd></td><td>Viết tin ở bàn tròn</td></tr>
+      <tr><td><kbd>@</kbd></td><td>Trong ô chat: gọi tên thành viên (↑ ↓ chọn, Enter chèn). Tin có @tên chỉ gửi cho người được gọi</td></tr>
+      <tr><td><kbd>H</kbd></td><td>Chế độ ngắm cảnh (ẩn giao diện, tự bay, chụp ảnh)</td></tr>
+      <tr><td><kbd>M</kbd></td><td>Đổi phong cách bản đồ</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Đóng menu / cửa sổ / bảng đang mở, thoát ngắm cảnh</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Hiện bảng này</td></tr>
+    </table>
+  </div>
+</div>
+<div class="modal hide" id="palette">
+  <div class="pal" role="dialog" aria-label="Tìm nhanh">
+    <div class="palin"><i class="ti ti-search"></i><input id="palInput" placeholder="Tìm nhiệm vụ, việc, sắc lệnh, báo cáo, lệnh…" autocomplete="off"><kbd>Esc</kbd></div>
+    <div class="palres" id="palRes" role="listbox"></div>
+  </div>
+</div>
+<div class="modal hide" id="charter">
+  <div class="charter">
+    <img id="charterLogo" alt="Huy hiệu rồng lửa">
+    <h2 class="fantasy">Lập hội quán</h2>
+    <p>Hội trưởng Trần Quốc Vinh, hãy đặt tên cho hội của mình.</p>
+    <div class="field"><label for="fName">Tên hội quán</label><input id="fName" value="Hỏa Long" maxlength="40"><div class="err" id="fErr"></div></div>
+    <div class="field"><label for="fMotto">Khẩu hiệu</label><input id="fMotto" value="Bản đồ nào cũng chinh phục được" maxlength="80"></div>
+    <div class="field"><label>Màu cờ hội</label><div class="swatches" id="swatches"></div></div>
+    <button class="big" id="found"><i class="ti ti-flame"></i> Lập hội quán</button>
+  </div>
+</div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

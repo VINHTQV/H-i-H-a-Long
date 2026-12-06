@@ -1,0 +1,20 @@
+# Dữ liệu riêng của Hội trưởng (job, tin nhắn, hạn mức) – không đưa lên git
+data.json
+data.json.tmp
+data/
+events.jsonl
+usage_claude.json
+config.local.json
+*.tmp
+__pycache__/
+*.pyc
+# Trạng thái công cụ / phiên làm việc
+.ctools/
+.claude/
+# Không gian làm việc của thành viên: nội dung riêng, chỉ giữ README
+agents/*/*
+!agents/*/README.md
+
+# Sổ ghi chép riêng (luật ngữ cảnh) và ghi chú nội bộ
+notes/
+.cowork/
