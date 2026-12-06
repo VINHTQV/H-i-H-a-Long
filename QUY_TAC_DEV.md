@@ -41,7 +41,7 @@ Tham khảo cách vận hành của các dự án điều phối agent mã ngu�
 
 - Mỗi nhóm có dữ liệu, bàn tròn, báo cáo và thư mục làm việc riêng.
 - Agent chạy trong nhóm nào thì chỉ được đọc thư mục của nhóm đó.
-- **Công ty:** chưa đưa dữ liệu công ty vào khi chưa rõ quy định của công ty về tài khoản AI cá nhân (việc h16).
+- **Công ty:** 06/12 Hội trưởng báo công ty đồng ý dùng tài khoản AI cá nhân (việc h16 xong). Dữ liệu công ty chỉ nằm trong nhóm Công ty, chỉ làm trên nội dung Hội trưởng đưa vào.
 - Không bao giờ chép dữ liệu công ty sang nhóm Freelance và ngược lại.
 
 ## 3. Cấu trúc thư mục mục tiêu

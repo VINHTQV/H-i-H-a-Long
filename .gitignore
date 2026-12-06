@@ -20,3 +20,6 @@ notes/
 .cowork/
 uploads/
 .cho_lenh_seq
+logs/
+*.truoc_h11
+backups/

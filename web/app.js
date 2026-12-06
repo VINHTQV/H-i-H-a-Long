@@ -13,13 +13,30 @@ let tab = "quests", qFilter = "all", lastMsgCount = 0;
 const drafts = {};
 let toSel = JSON.parse(localStorage.getItem("toSel") || '["claude"]');
 const PAGES = [["home","Tổng quan","ti-layout-dashboard"], ["jobs","Nhiệm vụ Upwork","ti-briefcase"], ["tasks","Việc hội","ti-checklist"],
-               ["decisions","Sắc lệnh","ti-crown"], ["log","Nhật ký","ti-history"], ["reports","Báo cáo","ti-file-text"], ["aitasks","Task AI","ti-robot"]];
+               ["decisions","Sắc lệnh","ti-crown"], ["log","Nhật ký","ti-history"], ["reports","Báo cáo","ti-file-text"], ["aitasks","Task AI","ti-robot"],
+               ["checkup","Kiểm tra máy","ti-stethoscope"], ["activity","Hoạt động","ti-activity"],
+               ["coord","Điều phối","ti-sitemap"]];
 let view = localStorage.getItem("view") === "world" ? "world" : "dash";
 let uiTheme = localStorage.getItem("uiTheme") === "dark" ? "dark" : "light";
 let dPage = PAGES.some(p => p[0] === localStorage.getItem("dPage")) ? localStorage.getItem("dPage") : "home";
 const dF = {jobs:"open", tasks:"open", group:"all", mine:false, log:"all", ai:"todo"};
 const dSearchQ = {jobs:"", tasks:"", log:"", reports:"", aitasks:""};
 let mdFiles = null, flashId = null, homeReturn = null;
+let checkData = null, checkBusy = false;
+let actData = null;
+const goalDraft = {title: "", desc: ""};   // h13: ô giao việc lớn, giữ chữ khi bảng vẽ lại
+const SUB_ST = {todo:["Chờ","ti-clock"], doing:["Đang làm","ti-loader-2 spin"], review:["Chờ Claude duyệt","ti-eye-check"], redo:["Cần sửa","ti-arrow-back-up"],
+  done:["Xong","ti-circle-check"], escalated:["Chờ anh quyết","ti-crown"]};
+const GOAL_ST = {planning:"Claude đang chia việc", running:"Đang làm", review:"Chờ anh duyệt cuối", escalated:"Có việc chờ anh quyết", done:"Xong"};   // h6: sổ lượt chạy và bước agent đang làm
+const RUN_ST = {running:["Đang làm","ti-loader-2 spin"], ok:["Xong","ti-circle-check"], busy:["App đang giữ luồng","ti-lock"],
+  cut:["Bị ngắt","ti-player-stop"], quota:["Hết lượt","ti-battery-off"], auth:["Mất đăng nhập","ti-key-off"], net:["Mất mạng","ti-wifi-off"],
+  down:["Không phản hồi","ti-clock-x"], error:["Lỗi","ti-alert-triangle"]};
+async function loadActivity(){
+  try{ actData = await api("/api/activity"); }
+  catch(e){ if(!actData) toast("Không đọc được hoạt động: " + e.message); }
+  if(view === "dash" && dPage === "activity") renderDash(true);
+}
+setInterval(() => { if(view === "dash" && dPage === "activity" && !document.hidden) loadActivity(); }, 3000);   // h3/h4: kết quả kiểm tra máy và danh sách bản sao lưu
 
 /* ---------- Huy hiệu Hỏa Long (SVG sắc nét cho Studio + pixel art cho 3D) ---------- */
 const CREST_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -205,13 +222,29 @@ function renderHud(){
 }
 
 /* ---------- Bàn tròn (chat) ---------- */
+/* Kênh (h12): "roundtable" = bàn tròn; tên agent = chat riêng Hội trưởng ↔ agent đó, lịch sử tách hẳn khỏi bàn tròn */
+const CHANNELS = ["roundtable", "claude", "codex", "gemini"];
+const chOf = m => m.dm || "roundtable";
+const inputPh = $("#input").placeholder;
+let curCh = CHANNELS.includes(localStorage.getItem("chatCh")) ? localStorage.getItem("chatCh") : "roundtable";
+const inCh = (m, ch) => chOf(m) === ch;
+const unreadIn = ch => state ? state.messages.filter(m => m.from !== "user" && inCh(m, ch) && (m.id || 0) > (seenMap[ch] || 0)).length : 0;
 function renderChannels(){
-  const chs = [["roundtable","Bàn tròn","ti-messages",false], ["claude","Claude","ti-user",true], ["codex","Codex","ti-user",true], ["gemini","Gemini","ti-user",true]];
-  $("#channels").innerHTML = chs.map(([k, lbl, ic, lk]) =>
-    `<button type="button" role="tab" aria-selected="${!lk}" class="chbtn ${!lk?"on":"locked"}" data-ch="${k}" title="${lk ? "Chat riêng tách lịch sử chờ việc h12 — hiện dùng @tên trong Bàn tròn" : "Kênh chung của cả hội quán"}">${lk ? '<i class="ti ti-lock"></i>' : `<i class="ti ${ic}"></i>`}${lbl}</button>`
-  ).join("");
+  const chs = [["roundtable","Bàn tròn","ti-messages"], ["claude","Claude","ti-lock"], ["codex","Codex","ti-lock"], ["gemini","Gemini","ti-lock"]];
+  $("#channels").innerHTML = chs.map(([k, lbl, ic]) => { const n = k === curCh && panels.right ? 0 : unreadIn(k);
+    return `<button type="button" role="tab" aria-selected="${k === curCh}" class="chbtn ${k === curCh ? "on" : ""}" data-ch="${k}" title="${k === "roundtable" ? "Kênh chung của cả hội quán" : "Chat riêng anh ↔ " + NAMES[k] + ": thành viên khác không thấy, lịch sử tách khỏi bàn tròn"}"><i class="ti ${ic}"></i>${lbl}${n ? `<span class="chn">${n > 99 ? "99+" : n}</span>` : ""}</button>`;
+  }).join("");
 }
-renderChannels();
+function setCh(ch){
+  if(!CHANNELS.includes(ch) || ch === curCh) return;
+  curCh = ch; localStorage.setItem("chatCh", ch);
+  $("#right").classList.toggle("dmmode", ch !== "roundtable");
+  $("#right .rhead-meta h2").textContent = ch === "roundtable" ? "Bàn tròn hội quán" : "Chat riêng · " + NAMES[ch];
+  lastMsgCount = -1; hideDraftHint(); closeAt();
+  if(state){ renderMembers(); renderChat(); markRead(); renderFab(); }
+  renderChannels();
+  $("#input").placeholder = ch === "roundtable" ? inputPh : `Nhắn riêng cho ${NAMES[ch]}…`;
+}
 
 function renderMembers(){
   const av = state.available || {};
@@ -222,25 +255,47 @@ function renderMembers(){
   previewTo();
 }
 function renderChat(){
-  const box = $("#msgs"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60, msgs = state.messages;
+  const box = $("#msgs"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60, msgs = state.messages.filter(m => inCh(m, curCh));
   box.innerHTML = msgs.map(m => {
     if(m.from === "user"){
       const isAct = m.kind && m.kind !== "ask", to = m.to || ["claude"], seen = m.seen_by || (m.seen ? ["claude"] : []);
       return `<div class="row me"><div class="bub ${isAct?"act":""}"><span class="nm user">Hội trưởng</span><div class="mdc">${md(m.text)}</div>${filesHtml(m.files)}${mdLinks(m.text)}<span class="t">${fmtTime(m.time)} · tới ${esc(to.map(a => NAMES[a] + (seen.includes(a) ? " ✓" : "")).join(", "))}</span></div></div>`;
     }
+    if(m.from === "system" && m.kind === "debate") return `<div class="sys debate"><i class="ti ti-swords"></i><span><b>Trọng tài</b> · ${esc(m.text)}<span class="t">${fmtTime(m.time)}</span></span></div>`;
     if(m.from === "system") return `<div class="sys ${esc(m.status)}"><i class="ti ${m.status==="ok"?"ti-circle-check":"ti-alert-triangle"}"></i><span><b>Trạm canh</b> · ${esc(m.text)}<span class="t">${fmtTime(m.time)}</span></span></div>`;
     const priv = m.audience ? ` <span class="viaat" title="Chỉ Hội trưởng và ${esc([...new Set([m.from, ...m.audience])].map(a => NAMES[a]).join(", "))} thấy tin này">riêng</span>` : "";
-    return `<div class="row"><span class="face ${esc(m.from)}">${INIT[m.from]||"?"}</span><div class="bub"><span class="nm ${esc(m.from)}">${esc(NAMES[m.from]||m.from)}${m.to ? ` → ${esc(m.to.map(a => NAMES[a]).join(", "))}` : ""}${priv}</span><div class="mdc">${md(m.text)}</div>${filesHtml(m.files)}${mdLinks(m.text)}<span class="t">${fmtTime(m.time)}</span></div></div>`;
+    return `<div class="row"><span class="face ${esc(m.from)}">${INIT[m.from]||"?"}</span><div class="bub"><span class="nm ${esc(m.from)}">${esc(NAMES[m.from]||m.from)}${m.to ? ` → ${esc(m.to.map(a => NAMES[a]).join(", "))}` : ""}${priv}</span><div class="mdc">${md(m.text)}</div>${filesHtml(m.files)}${mdLinks(m.text)}${fixesHtml(m)}<span class="t">#${m.id} · ${fmtTime(m.time)}${curCh === "roundtable" ? ` · <button type="button" class="lnk chk" data-check="${m.id}" title="Nhờ thành viên khác kiểm tin này, sai thì đánh dấu Sửa sai">Nhờ kiểm</button>` : ""}</span></div></div>`;
   }).join("");
-  [...waitingSet()].forEach(a => box.innerHTML += `<div class="typing"><span class="face ${a}">${INIT[a]}</span><i class="ti ti-loader-2 spin"></i>${NAMES[a]} đang soạn…</div>`);
+  if(!msgs.length && curCh !== "roundtable") box.innerHTML = `<p class="empty dmempty"><i class="ti ti-lock"></i>Chat riêng giữa anh và ${esc(NAMES[curCh])}. Codex, Gemini và Claude không thấy kênh của nhau; tin ở đây không hiện trên bàn tròn.</p>`;
+  [...waitingSet(curCh)].forEach(a => box.innerHTML += `<div class="typing"><span class="face ${a}">${INIT[a]}</span><i class="ti ti-loader-2 spin"></i>${NAMES[a]} đang soạn…</div>`);
   highlightAt(box);
   if(atBottom || msgs.length !== lastMsgCount) box.scrollTop = box.scrollHeight;
   lastMsgCount = msgs.length;
 }
-function waitingSet(){
-  const w = new Set(Object.entries(state.typing || {}).filter(([, v]) => v).map(([k]) => k));
-  const last = [...state.messages].reverse().find(m => m.from === "user");
-  if(last){ const seen = last.seen_by || (last.seen ? ["claude"] : []); (last.to || ["claude"]).forEach(a => { if(!seen.includes(a)) w.add(a); }); }
+/* h8: tin bị thành viên khác (hoặc chính người viết) đánh dấu sai */
+function fixesHtml(m){
+  if(!m.corrections?.length) return "";
+  return `<div class="fixes">${m.corrections.map(c => `<div class="fix"><i class="ti ti-alert-triangle"></i><span><b>${esc(NAMES[c.by] || c.by)} sửa sai:</b> ${esc(c.reason)}${c.evidence ? ` <em>(bằng chứng: ${esc(c.evidence)})</em>` : ""}</span></div>`).join("")}</div>`;
+}
+function askCheck(id){
+  const m = state?.messages.find(x => x.id === id); if(!m) return;
+  const who = m.from === "codex" ? "gemini" : "codex";
+  prepareDraftAsk(`@${NAMES[who]} kiểm tin #${id} của ${NAMES[m.from] || m.from}: có chỗ nào sai hoặc thiếu không? Sai thì ghi một dòng «SỬA SAI #${id}: lý do | bằng chứng: …».`, who,
+    `Nhờ ${NAMES[who]} kiểm tin #${id}. Sửa lời nếu cần rồi nhấn Gửi.`);
+}
+async function startDebate(){
+  const el = $("#input"), t = el.value.trim();
+  if(!t){ toast("Gõ câu hỏi cần tranh luận vào ô nhập trước"); el.focus(); return; }
+  try{ apply(await api("/api/debate", {text: t})); el.value = ""; el.style.height = ""; toast("Đã mở tranh luận: Codex và Gemini trả lời, rồi phản biện nhau"); }
+  catch(e){ toast("Không mở được tranh luận: " + e.message); }
+}
+function waitingSet(ch){   // không truyền ch: mọi kênh (cảnh 3D)
+  const chs = ch ? [ch] : CHANNELS, w = new Set();
+  Object.entries(state.typing || {}).forEach(([k, v]) => { if(v && (!ch || v === ch || (v === true && ch === "roundtable"))) w.add(k); });
+  for(const c of chs){
+    const last = [...state.messages].reverse().find(m => m.from === "user" && inCh(m, c));
+    if(last){ const seen = last.seen_by || (last.seen ? ["claude"] : []); (last.to || ["claude"]).forEach(a => { if(!seen.includes(a)) w.add(a); }); }
+  }
   return w;
 }
 function toggleTo(a){
@@ -255,6 +310,7 @@ function showDraftHint(msg){
 }
 function hideDraftHint(){ $("#draftHint").classList.add("hide"); }
 function prepareDraftAsk(text, suggestedRecipient, hintMsg){
+  setCh("roundtable");
   const picked = !suggestedRecipient || state?.available?.[suggestedRecipient];
   if(!picked) hintMsg = "";   // gợi ý không khả dụng: báo đúng người nhận thật
   if(suggestedRecipient && state?.available?.[suggestedRecipient]){
@@ -295,7 +351,7 @@ function apply(s){
   if(!s.guild) $("#charter").classList.remove("hide");
   $("#dSyncTime").textContent = fmtTime(new Date().toISOString());
 
-  const dashKey = JSON.stringify({guild:s.guild, connects:s.connects, jobs:s.jobs, tasks:s.tasks, decisions:s.decisions, health:s.health, available:s.available,
+  const dashKey = JSON.stringify({goals:s.goals, guild:s.guild, connects:s.connects, jobs:s.jobs, tasks:s.tasks, decisions:s.decisions, health:s.health, available:s.available,
     ai: s.messages.filter(m => m.from === "user").map(m => [m.seq, m.seen_by, m.ai_done]), typing:s.typing});
   const msgKey = s.messages.length + ":" + (s.messages.at(-1)?.id || 0);
   const chatKey = JSON.stringify({messages:s.messages, typing:s.typing, health:s.health, available:s.available});
@@ -324,7 +380,8 @@ function apply(s){
     renderMembers();
     renderChat();
   }
-  if(!seenId || panels.right) markRead();
+  if(!seenId) markRead(true); else if(panels.right) markRead();
+  renderChannels();
   renderFab();
   world?.sync(state);
 }
@@ -366,14 +423,8 @@ document.addEventListener("click", async e => {
   if(b.dataset.close){ $("#" + b.dataset.close).classList.add("hide"); return; }
   if(b.dataset.pal){ runPal(Number(b.dataset.pal)); return; }
   if(b.id === "dSearch"){ openPalette(); return; }
-  if(b.dataset.ws){
-    if(b.dataset.ws !== wsNow()) toast(b.dataset.ws === "congty" ? "Không gian Công ty chạy trên máy công ty (CAI_DAT.bat chọn C), dữ liệu tách riêng theo h16" : "Việc Freelance làm trên máy nhà");
-    return;
-  }
-  if(b.dataset.ch){
-    if(b.dataset.ch !== "roundtable") toast("Chat riêng với " + NAMES[b.dataset.ch] + " chờ việc h12 — hiện dùng @" + NAMES[b.dataset.ch] + " ở Bàn tròn");
-    return;
-  }
+  if(b.dataset.ws){ if(b.dataset.ws !== wsNow()) goWs(b.dataset.ws); return; }
+  if(b.dataset.ch){ setCh(b.dataset.ch); $("#input").focus(); return; }
   if(!state) return;
   if(dashClick(b)) return;
   if(b.dataset.tab){ tab = b.dataset.tab; setPanel("left", true); renderLeft(); }
@@ -411,6 +462,8 @@ document.addEventListener("click", async e => {
   }
   else if(b.dataset.conn){ act({kind:"connects", value: state.connects + Number(b.dataset.conn)}, "Đã cập nhật Connects"); }
   else if(b.dataset.to){ toggleTo(b.dataset.to); }
+  else if(b.dataset.debate){ startDebate(); }
+  else if(b.dataset.check){ askCheck(Number(b.dataset.check)); }
   else if(b.dataset.q){ const el = $("#input"); el.value = b.dataset.q.replace("{connects}", state.connects); el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 130) + "px"; el.focus(); previewTo(); }
 });
 
@@ -427,6 +480,7 @@ async function send(){
   const files = pending.map(({name, url}) => ({name, url}));
   el.value = ""; el.style.height = ""; pending = []; renderAttachs();
   closeAt(); hideDraftHint();
+  if(curCh !== "roundtable"){ await act({kind:"ask", text:t, to:[curCh], dm:curCh, files}, "Đã nhắn riêng cho " + NAMES[curCh]); previewTo(); return; }
   const named = mentionsIn(t), to = named.length ? named : recipients();
   await act({kind:"ask", text:t, to, files}, "Đã gửi cho " + to.map(a => NAMES[a]).join(", "));
   previewTo();
@@ -521,6 +575,11 @@ $("#watchBtn")?.addEventListener("click", async () => {
   catch(e){ toast("Không đổi được: " + e.message); }
 });
 function previewTo(){
+  if(curCh !== "roundtable"){
+    $("#chatSub").innerHTML = `Chat riêng với <b>${esc(NAMES[curCh])}</b> <span class="viaat" title="Thành viên khác không thấy, không hiện trên bàn tròn">chỉ anh và ${esc(NAMES[curCh])} thấy</span>` +
+      (curCh === "claude" && !watchOn() ? ' <span class="viaat off" title="Bật lại nút Trực để Claude nhận lệnh">Claude đang tắt trực, lệnh sẽ chờ</span>' : "");
+    return [curCh];
+  }
   const t = $("#input").value, named = mentionsIn(t), to = named.length ? named : recipients();
   $("#chatSub").innerHTML = `Gửi tới: <b>${esc(to.map(a => NAMES[a]).join(", "))}</b>${named.length ? ' <span class="viaat">theo @</span>' : ""}` +
     (to.includes("claude") && !watchOn() ? ' <span class="viaat off" title="Bật lại nút Trực để Claude nhận lệnh">Claude đang tắt trực, lệnh sẽ chờ</span>' : "");
@@ -573,7 +632,11 @@ function atButton(){
 const NARROW = () => innerWidth <= 1100;
 const panels = Object.assign({left:true, right:true}, JSON.parse(localStorage.getItem("panels") || "{}"));
 if(NARROW() && (panels.left || view === "dash") && panels.right) panels.right = false;
-let seenId = Number(localStorage.getItem("chatSeenId") || 0);
+let seenMap = {};
+try{ seenMap = JSON.parse(localStorage.getItem("chatSeen") || "{}") || {}; }catch{ seenMap = {}; }
+if(!("roundtable" in seenMap) && localStorage.getItem("chatSeenId")) seenMap.roundtable = Number(localStorage.getItem("chatSeenId"));
+let seenId = seenMap.roundtable || 0;   // 0 = máy mới: lần đầu coi như đã đọc hết
+if(curCh !== "roundtable"){ const c = curCh; curCh = "roundtable"; setCh(c); } else renderChannels();
 $("#msgs").addEventListener("load", e => {   // ảnh trong tin tải xong làm cao thêm: đang ở cuối thì giữ ở cuối
   if(e.target.tagName !== "IMG") return;
   const b = $("#msgs"); if(b.scrollHeight - b.scrollTop - b.clientHeight < e.target.offsetHeight + 160) b.scrollTop = b.scrollHeight;
@@ -599,12 +662,18 @@ function applyPanels(){
   $("#dChat").setAttribute("aria-expanded", String(panels.right));
   renderFab();
 }
-function markRead(){
-  const last = state?.messages.filter(m => m.from !== "user").at(-1);
-  if(last?.id > seenId){ seenId = last.id; localStorage.setItem("chatSeenId", seenId); }
+function markRead(all){
+  if(!state) return;
+  for(const ch of all ? CHANNELS : [curCh]){
+    const last = state.messages.filter(m => m.from !== "user" && inCh(m, ch)).at(-1);
+    if(last?.id > (seenMap[ch] || 0)) seenMap[ch] = last.id;
+  }
+  seenId = seenMap.roundtable || seenId || 1;
+  try{ localStorage.setItem("chatSeen", JSON.stringify(seenMap)); localStorage.setItem("chatSeenId", seenId); }catch{}
+  renderChannels();
 }
 function renderFab(){
-  const fab = $("#chatFab"), n = !panels.right && state ? state.messages.filter(m => m.from !== "user" && (m.id || 0) > seenId).length : 0;
+  const fab = $("#chatFab"), n = !panels.right ? CHANNELS.reduce((s, c) => s + unreadIn(c), 0) : 0;
   fab.hidden = panels.right;
   fab.querySelector(".badge").textContent = n ? (n > 99 ? "99+" : n) : "";
   fab.title = n ? `Bàn tròn – ${n} tin chưa đọc (C)` : "Mở bàn tròn (C)";
@@ -714,7 +783,7 @@ document.addEventListener("keydown", e => {
   }
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key, TABS = {"1":"quests", "2":"decrees", "3":"tasks"};
   if(scenic && !["h","m","?"].includes(k)) return;
-  if(view === "dash" && /^[1-7]$/.test(k)){ homeReturn = null; goPage(PAGES[Number(k) - 1][0]); }
+  if(view === "dash" && /^[0-9]$/.test(k) && PAGES[(Number(k) + 9) % 10]){ homeReturn = null; goPage(PAGES[(Number(k) + 9) % 10][0]); }
   else if(TABS[k]){ tab = TABS[k]; setPanel("left", true); if(state) renderLeft(); }
   else if(k === "v") setView(view === "dash" ? "world" : "dash");
   else if(k === "q"){ if(view === "dash"){ homeReturn = null; goPage("jobs"); } else ui("quests"); }
@@ -822,7 +891,7 @@ function decreeCard(d){
 function feedRow(m){
   const who = m.from, sys = who === "system", to = who === "user" ? (m.to || ["claude"]) : m.to;
   const face = who === "user" ? '<i class="ti ti-flame" style="font-size:13px;vertical-align:0"></i>' : sys ? '<i class="ti ti-alert-triangle" style="font-size:13px;vertical-align:0"></i>' : INIT[who] || "?";
-  return `<button class="frow" data-msg="${m.id}" title="Bấm để đọc đầy đủ"><span class="face ${sys ? "user" : esc(who)}">${face}</span><span class="fx"><b>${sys ? "Trạm canh" : esc(NAMES[who] || who)}${to ? ` → ${esc(to.map(a => NAMES[a] || a).join(", "))}` : ""}${m.audience ? ' <span class="viaat">riêng</span>' : ""}</b><span>${esc(plain(m.text).slice(0, 220))}</span></span><time>${fmtWhen(m.time)}</time></button>`;
+  return `<button class="frow" data-msg="${m.id}" title="Bấm để đọc đầy đủ"><span class="face ${sys ? "user" : esc(who)}">${face}</span><span class="fx"><b>${sys ? "Trạm canh" : esc(NAMES[who] || who)}${to ? ` → ${esc(to.map(a => NAMES[a] || a).join(", "))}` : ""}${m.audience ? ' <span class="viaat">riêng</span>' : ""}${m.dm ? ` <span class="viaat" title="Chat riêng anh ↔ ${esc(NAMES[m.dm] || m.dm)}">chat riêng</span>` : ""}</b><span>${esc(plain(m.text).slice(0, 220))}</span></span><time>${fmtWhen(m.time)}</time></button>`;
 }
 function openMsg(id){
   const m = state?.messages.find(x => x.id === id); if(!m) return;
@@ -847,9 +916,9 @@ function stepJobDetail(dir){
 function jobTalkingPoints(j){
   const why = (j.why + " " + j.title).toLowerCase(), pts = [];
   if(/postgis|osm|postgres/.test(why)) pts.push("Kinh nghiệm thực tế xây dựng mô hình không gian trên PostGIS kết hợp dữ liệu OSM (tối ưu truy vấn mạng lưới đường & thửa đất).");
-  if(/routing|định tuyến|map-matching/.test(why)) pts.push("Nền tảng xử lý mạng lưới đường giao thông thực tế — khớp trực tiếp với bài toán định tuyến / khớp bản đồ.");
+  if(/routing|định tuyến|map-matching/.test(why)) pts.push("Nền tảng xử lý mạng lưới đường giao thông thực tế ở công việc trước — khớp trực tiếp với bài toán định tuyến / khớp bản đồ.");
   if(/qgis|python|streamlit/.test(why)) pts.push("Thành thạo QGIS và tự động hóa quy trình GIS bằng Python (xử lý dữ liệu, kết nối database & trực quan hóa).");
-  if(/cad|dwg|gdb|autocad|civil/.test(why)) pts.push("Đã làm công cụ chuyển đổi DWG sang GDB và quy trình CAD-to-GIS sạch cấu trúc thuộc tính.");
+  if(/cad|dwg|gdb|autocad|civil/.test(why)) pts.push("Đã làm công cụ chuyển đổi DWG sang GDB ở công việc trước và quy trình CAD-to-GIS sạch cấu trúc thuộc tính.");
   if(/thửa|bất động sản|địa chính/.test(why)) pts.push("Kinh nghiệm số hóa, chuẩn hóa ranh thửa & định giá bất động sản theo thửa.");
   if(!pts.length) pts.push("4+ năm kinh nghiệm GIS Specialist (PostGIS, QGIS, ArcGIS, Python, CAD-to-GIS) tập trung đúng mảng " + j.why + ".");
   return pts;
@@ -926,6 +995,13 @@ async function loadJobFiles(id){
   }catch(e){ html = `<small>Không đọc được thư mục: ${esc(e.message)}</small>`; }
   if(activeJobId === id && $("#jmFiles")) $("#jmFiles").innerHTML = html;
 }
+async function loadCheckup(){
+  checkBusy = true; if(view === "dash" && dPage === "checkup") renderDash(true);
+  try{ checkData = await api("/api/checkup"); }
+  catch(e){ toast("Không kiểm tra được: " + e.message); }
+  checkBusy = false;
+  if(view === "dash" && dPage === "checkup") renderDash(true);
+}
 async function loadMdFiles(){
   try{ mdFiles = (await api("/api/mdlist")).files; }
   catch(e){ mdFiles = []; toast("Không đọc được thư viện báo cáo: " + e.message); }
@@ -940,7 +1016,7 @@ function aiTasks(){
     if(m.from !== "user" || (m.kind && m.kind !== "ask")) return;
     const to = m.to || ["claude"], seen = m.seen_by || (m.seen ? ["claude"] : []);
     const per = to.map(a => {
-      const r = seen.includes(a) ? ms.slice(i + 1).find(x => x.from === a) : null;
+      const r = seen.includes(a) ? ms.slice(i + 1).find(x => x.from === a && chOf(x) === chOf(m)) : null;
       return {a, r, st: seen.includes(a) ? "rep" : typing[a] ? "doing" : "wait"};
     });
     const st = m.ai_done ? "done" : per.every(p => p.st === "rep") ? "rep" : per.some(p => p.st !== "wait") ? "doing" : "wait";
@@ -1139,6 +1215,64 @@ const DASH = {
       return `<button class="rep-card" data-md="${esc(f.path)}"><span class="rep-ic"><i class="ti ti-file-text"></i></span><span class="rep-main"><b>${esc(name)}</b><small>${esc(parts.join("/") || ".")}</small></span><span class="rep-time">${new Date(f.mtime * 1000).toLocaleString("vi-VN", {dateStyle:"short", timeStyle:"short"})}</span></button>`;
     }).join("")}</div>` : '<div class="card"><p class="empty">Không có báo cáo khớp.</p></div>';
   },
+  activity(){
+    if(!actData) return '<p class="empty"><i class="ti ti-loader-2 spin"></i>Đang đọc hoạt động…</p>';
+    const runs = actData.runs || [], live = runs.filter(r => r.status === "running");
+    const since = t => { const s = Math.max(0, Math.round((Date.now() - new Date(t)) / 1000)); return s < 60 ? s + " giây" : Math.floor(s / 60) + " phút " + (s % 60) + " giây"; };
+    const chName = c => !c || c === "roundtable" ? "Bàn tròn" : "Chat riêng";
+    const st = s => RUN_ST[s] || [s, "ti-point"];
+    return `<p class="lead2">Mỗi lượt Codex, Gemini chạy trên bảng: đang làm bước nào, mất bao lâu, kết quả. Tự làm mới mỗi 3 giây. Claude trực chạy ngoài bảng nên không hiện ở đây.</p>
+      <h4 class="sec">Đang làm (${live.length})</h4>
+      ${live.length ? live.map(r => `<section class="card act-live"><header><span class="face ${esc(r.agent)}">${INIT[r.agent] || "?"}</span><b>${esc(NAMES[r.agent] || r.agent)}</b>
+          <small>${chName(r.ch)} · ${since(r.start)} · ${esc(r.id)}</small></header>
+          <ol class="act-steps">${(actData.live[r.id] || []).map(x => `<li><time>${esc(x.t)}</time>${esc(x.text)}</li>`).join("") || '<li class="empty">Chưa có bước nào (đang đọc yêu cầu)…</li>'}</ol></section>`).join("")
+        : '<div class="card"><p class="empty">Không thành viên nào đang làm.</p></div>'}
+      <h4 class="sec">Sổ lượt chạy gần đây</h4>
+      <section class="card"><div class="act-table">${runs.filter(r => r.status !== "running").map(r => `<div class="act-row ${esc(r.status)}">
+          <span class="face ${esc(r.agent)}">${INIT[r.agent] || "?"}</span><b>${esc(NAMES[r.agent] || r.agent)}</b>
+          <span>${chName(r.ch)}</span><span>${fmtTime(r.start)}</span><span>${r.secs != null ? r.secs + " giây" : ""}</span>
+          <span class="act-st"><i class="ti ${st(r.status)[1]}"></i>${esc(st(r.status)[0])}</span>
+          ${r.note ? `<small title="${esc(r.note)}">${esc(r.note)}</small>` : ""}</div>`).join("") || '<p class="empty">Chưa có lượt nào từ khi có sổ (06/12 tối).</p>'}</div></section>`;
+  },
+  coord(){
+    const goals = [...(state.goals || [])].reverse();
+    const left = iso => { const s = Math.round((new Date(iso) - Date.now()) / 1000); return s > 0 ? `còn ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "quá hạn"; };
+    const form = `<section class="card goal-new"><b><i class="ti ti-target-arrow"></i> Giao việc lớn</b>
+        <input data-gd="title" placeholder="Mục tiêu, vd: Nộp 3 proposal cho job GIS tuần này" value="${esc(goalDraft.title)}" maxlength="200">
+        <textarea data-gd="desc" rows="2" placeholder="Chi tiết, hạn, tiêu chí xong (không bắt buộc)">${esc(goalDraft.desc)}</textarea>
+        <div class="goal-act"><small>Claude chia việc con, chọn người theo sở trường và sức lực. Codex, Gemini làm xong báo «XONG», Claude duyệt, tối đa 3 lần trả lại, rồi tới anh duyệt cuối.</small>
+        <button class="b pri" data-goalnew="1"><i class="ti ti-send"></i>Giao cho Claude</button></div></section>`;
+    if(!goals.length) return form + '<div class="card"><p class="empty">Chưa có việc lớn nào.</p></div>';
+    return form + goals.map(g => { const subs = g.subtasks || [], done = subs.filter(x => x.status === "done").length;
+      return `<section class="card goal ${esc(g.status)}"><header><b>${esc(g.id)} · ${esc(g.title)}</b><span class="goal-st">${esc(GOAL_ST[g.status] || g.status)}</span>
+          <small>${done}/${subs.length} việc con xong · ${esc(dayLabel(g.created))} ${fmtTime(g.created)}</small>
+          ${g.status === "review" ? `<button class="b pri" data-approve="${esc(g.id)}"><i class="ti ti-check"></i>Duyệt cuối</button>` : ""}
+          ${g.status === "done" ? `<button class="b" data-reopen="${esc(g.id)}"><i class="ti ti-arrow-back-up"></i>Mở lại</button>` : ""}</header>
+        ${g.desc ? `<p class="goal-desc">${esc(g.desc)}</p>` : ""}
+        ${subs.length ? `<div class="sub-table">${subs.map(x => { const st = SUB_ST[x.status] || [x.status, "ti-point"];
+          return `<div class="sub-row ${esc(x.status)}"><span class="sub-id">${esc(x.id)}</span><span class="sub-title">${esc(x.title)}${x.note ? `<small>Lần sửa ${x.returns}: ${esc(x.note)}</small>` : ""}</span>
+            <span class="sub-who"><span class="face ${esc(x.owner)}">${INIT[x.owner] || "?"}</span>${esc(NAMES[x.owner] || x.owner)}</span>
+            <span class="sub-st"><i class="ti ${st[1]}"></i>${esc(st[0])}</span>
+            <span class="sub-meta">${x.returns ? `trả lại ${x.returns}/3` : ""}${x.status === "doing" && x.lease_until ? ` <i class="ti ti-lock"></i>${left(x.lease_until)}` : ""}</span>
+            <span>${x.report ? `<button class="lnk" data-md="${esc(x.report)}"><i class="ti ti-file-text"></i>Báo cáo</button>` : ""}</span></div>`; }).join("")}</div>`
+          : '<p class="empty">Claude chưa chia việc con.</p>'}</section>`; }).join("");
+  },
+  checkup(){
+    const items = checkData?.items, bk = checkData?.backups || [];
+    const ic = ok => ok === true ? '<i class="ti ti-circle-check ck-ok"></i>' : ok === false ? '<i class="ti ti-alert-triangle ck-bad"></i>' : '<i class="ti ti-circle-dashed ck-opt"></i>';
+    const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+    return `<p class="lead2">Thành phần cần để bảng chạy đủ. Dấu xanh là sẵn sàng, tam giác đỏ là thiếu, vòng nét đứt là tuỳ chọn.
+        <button class="lnk" data-recheck="1"><i class="ti ti-refresh ${checkBusy ? "spin" : ""}"></i>${checkBusy ? "Đang kiểm…" : "Kiểm lại"}</button></p>
+      <section class="card ck-list">${items ? items.map(it => `<div class="ck-row">${ic(it.ok)}<b>${esc(it.name)}</b><span>${esc(it.detail)}</span>${it.fix ? `<small>${esc(it.fix)}</small>` : ""}</div>`).join("")
+        : '<p class="empty"><i class="ti ti-loader-2 spin"></i>Đang kiểm tra máy…</p>'}</section>
+      <h4 class="sec">Sao lưu nhóm ${wsNow() === "congty" ? "Công ty" : "Freelance"}</h4>
+      <p class="lead2">Mỗi bản là một file zip gồm dữ liệu bảng, tệp đã gửi, thư mục thành viên và sổ ghi chép. Bảng tự sao lưu mỗi ngày một lần, giữ 15 bản mới nhất.
+        Chuyển máy: chép file zip sang máy mới, giải nén vào thư mục quanly, chạy CAI_DAT.bat.</p>
+      <div class="subbar"><button class="b" data-backup="1"><i class="ti ti-device-floppy"></i>Sao lưu ngay</button>
+        <button class="b" data-openbk="1"><i class="ti ti-folder-open"></i>Mở thư mục sao lưu</button></div>
+      <section class="card">${bk.length ? bk.map(b => `<div class="ck-row"><i class="ti ti-file-zip"></i><b>${esc(b.name)}</b><span>${kb(b.size)} · ${new Date(b.time * 1000).toLocaleString("vi-VN", {dateStyle:"short", timeStyle:"short"})}</span></div>`).join("")
+        : '<p class="empty">Chưa có bản sao lưu nào.</p>'}</section>`;
+  },
   reports(){
     if(!mdFiles) return '<p class="empty"><i class="ti ti-loader-2 spin"></i>Đang đọc thư viện báo cáo…</p>';
     return `<p class="lead2">File .md trong thư mục freelancers, file mới sửa nằm trên. Bấm vào báo cáo để đọc.<button class="lnk" data-ui="mdReload"><i class="ti ti-refresh"></i>Làm mới</button></p>
@@ -1152,26 +1286,38 @@ function keepDrafts(render){
   const ae = document.activeElement;
   const fNote = ae?.matches?.("#dBody .note input") ? ae.dataset.id : null;
   const fSub = ae?.matches?.("#dBody [data-subq]") ? {key: ae.dataset.subq, start: ae.selectionStart, end: ae.selectionEnd} : null;
+  const fGd = ae?.matches?.("#dBody [data-gd]") ? {key: ae.dataset.gd, start: ae.selectionStart, end: ae.selectionEnd} : null;
   render();
+  if(fGd){ const el = document.querySelector(`#dBody [data-gd="${fGd.key}"]`); if(el){ el.focus(); el.setSelectionRange(fGd.start, fGd.end); } }
   if(fNote){ const el = document.querySelector(`#dBody .note input[data-id="${CSS.escape(fNote)}"]`); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
   else if(fSub){ const el = document.querySelector(`#dBody [data-subq="${CSS.escape(fSub.key)}"]`); if(el){ el.focus(); if(fSub.start != null) el.setSelectionRange(fSub.start, fSub.end); } }
 }
 
 const wsNow = () => state && state.khong_gian === "congty" ? "congty" : "freelance";
+/* h11: mỗi nhóm là một bảng riêng (cổng riêng, dữ liệu riêng). Chuyển nhóm = mở bảng của nhóm kia trên cùng máy. */
+function goWs(ws){
+  const port = state?.ws_ports?.[ws];
+  if(!port) return toast("Chưa biết cổng của nhóm này");
+  if(!/^(127\.0\.0\.1|localhost)$/.test(location.hostname))
+    return toast("Nhóm " + (ws === "congty" ? "Công ty" : "Freelance") + " chỉ mở được trên máy chính (cổng " + port + "), chưa mở qua Tailscale");
+  location.href = `${location.protocol}//${location.hostname}:${port}/`;
+}
 function renderDash(preserveScroll){
   if(!state) return;
   const body = $("#dBody"), prevScroll = preserveScroll ? body.scrollTop : null;
   $("#dName").textContent = state.guild ? state.guild.name : "Hội quán";
-  const count = {jobs: state.jobs.filter(jobOpen).length, tasks: state.tasks.filter(t => t.status !== "done").length, decisions: state.decisions.filter(d => !d.choice).length,
+  document.body.classList.toggle("ws-congty", wsNow() === "congty");
+  document.title = (wsNow() === "congty" ? "Công ty · " : "") + "Hỏa Long · Bảng điều khiển Hội quán";
+  const count = {coord: (state.goals || []).filter(g => g.status === "review" || g.status === "escalated").length, jobs: state.jobs.filter(jobOpen).length, tasks: state.tasks.filter(t => t.status !== "done").length, decisions: state.decisions.filter(d => !d.choice).length,
                  aitasks: aiTasks().filter(t => t.st === "wait" || t.st === "doing").length};
   $("#dNav").innerHTML = `<div class="dws"><span class="dws-lbl">Không gian</span>
     <div class="ws-switch" role="group" aria-label="Chuyển nhóm làm việc">
-      ${[["freelance", "ti-briefcase", "Freelance", "máy nhà"], ["congty", "ti-building", "Công ty", "máy công ty"]].map(([k, ic, n, where]) => k === wsNow()
+      ${[["freelance", "ti-briefcase", "Freelance"], ["congty", "ti-building", "Công ty"]].map(([k, ic, n]) => k === wsNow()
         ? `<button type="button" class="wsbtn on" data-ws="${k}" aria-current="true"><i class="ti ${ic}"></i>${n}</button>`
-        : `<button type="button" class="wsbtn locked" data-ws="${k}" title="${n} chạy ở ${where}, dữ liệu tách riêng (h16)"><i class="ti ti-lock"></i>${n}</button>`).join("")}
+        : `<button type="button" class="wsbtn" data-ws="${k}" title="Mở bảng nhóm ${n} (dữ liệu, bàn tròn, thư mục riêng)"><i class="ti ${ic}"></i>${n}</button>`).join("")}
     </div></div>
     <div class="dnav-list">` +
-    PAGES.map(([k, n, ic], i) => `<button class="dnavb ${k === dPage ? "on" : ""}" data-page="${k}" aria-label="${n} (phím ${i + 1})" ${k === dPage ? 'aria-current="page"' : ""} title="${n} (${i + 1})"><i class="ti ${ic}"></i><span>${n}</span>${count[k] ? `<em class="${k === "decisions" ? "red" : ""}">${count[k]}</em>` : ""}<small class="dkey">${i + 1}</small></button>`).join("") +
+    PAGES.map(([k, n, ic], i) => `<button class="dnavb ${k === dPage ? "on" : ""}" data-page="${k}" aria-label="${n} (phím ${(i + 1) % 10})" ${k === dPage ? 'aria-current="page"' : ""} title="${n} (${(i + 1) % 10})"><i class="ti ${ic}"></i><span>${n}</span>${count[k] ? `<em class="${k === "decisions" ? "red" : ""}">${count[k]}</em>` : ""}<small class="dkey">${(i + 1) % 10}</small></button>`).join("") +
     `</div>`;
   $("#dTitle").textContent = PAGES.find(p => p[0] === dPage)[1];
   keepDrafts(() => { body.innerHTML = DASH[dPage](); });
@@ -1201,6 +1347,8 @@ function goPage(p, filter){
   if(filter) Object.assign(dF, filter);
   if(flashId){ if(p in dSearchQ) dSearchQ[p] = ""; if(p === "tasks") dF.mine = false; }   // nhảy tới mục: bỏ từ khoá và "Chỉ việc của tôi" để mục không bị ẩn
   if(p === "reports" && !mdFiles) loadMdFiles();
+  if(p === "checkup") loadCheckup();
+  if(p === "activity") loadActivity();
   if(view !== "dash") setView("dash"); else renderDash();
   if(!keepPos) $("#dBody").scrollTop = 0;
 }
@@ -1246,6 +1394,25 @@ function dashClick(b){
   if(d.tmine){ dF.mine = !dF.mine; renderDash(); return true; }
   if(d.lf){ dF.log = d.lf; renderDash(); return true; }
   if(d.aif){ dF.ai = d.aif; renderDash(); return true; }
+  if(d.recheck){ loadCheckup(); return true; }
+  if(d.goalnew){
+    if(!goalDraft.title.trim()){ toast("Ghi mục tiêu trước"); $('#dBody [data-gd="title"]')?.focus(); return true; }
+    api("/api/goal", {title: goalDraft.title, desc: goalDraft.desc}).then(s => { goalDraft.title = goalDraft.desc = ""; lastDashKey = ""; apply(s); toast("Đã giao việc lớn cho Claude chia việc"); })
+      .catch(e => toast("Không giao được: " + e.message));
+    return true;
+  }
+  if(d.approve || d.reopen){
+    api("/api/coord", {action: d.approve ? "approve_goal" : "reopen_goal", goal: d.approve || d.reopen}).then(s => { apply(s); toast(d.approve ? "Đã duyệt việc lớn" : "Đã mở lại việc lớn"); })
+      .catch(e => toast("Không lưu được: " + e.message));
+    return true;
+  }
+  if(d.backup){
+    b.disabled = true;
+    api("/api/backup", {}).then(r => { checkData = {...(checkData || {}), backups: r.backups}; renderDash(true); toast("Đã sao lưu: " + r.made.name); })
+      .catch(e => { b.disabled = false; toast("Sao lưu lỗi: " + e.message); });
+    return true;
+  }
+  if(d.openbk){ api("/api/openbackups", {}).catch(e => toast("Không mở được: " + e.message)); return true; }
   if(d.aidone){
     api("/api/aitask", {seq: Number(d.aidone), done: d.v === "1"}).then(s => { apply(s); toast(d.v === "1" ? "Đã đánh dấu xong" : "Đã mở lại lệnh"); })
       .catch(e => toast("Không lưu được: " + e.message));
@@ -1255,6 +1422,7 @@ function dashClick(b){
 }
 
 $("#dBody").addEventListener("input", e => {
+  if(e.target?.dataset?.gd){ goalDraft[e.target.dataset.gd] = e.target.value; return; }
   const k = e.target?.dataset?.subq;
   if(!k) return;
   dSearchQ[k] = e.target.value;
@@ -1275,7 +1443,8 @@ function openPalette(){
 function closePalette(){ $("#palette").classList.add("hide"); pal = null; }
 function palItems(){
   const out = PAGES.map(([k, n, ic], i) => ({ic, label: "Đi tới: " + n, hint: String(i + 1), run: () => { homeReturn = null; goPage(k); }}));
-  out.push({ic:"ti-messages", label:"Mở bàn tròn", hint:"C", run: () => setPanel("right", true, {focusInput: true})});
+  out.push({ic:"ti-messages", label:"Mở bàn tròn", hint:"C", run: () => { setCh("roundtable"); setPanel("right", true, {focusInput: true}); }});
+  ["claude", "codex", "gemini"].forEach(a => out.push({ic:"ti-lock", label:"Chat riêng với " + NAMES[a], sub:"Thành viên khác không thấy", run: () => { setCh(a); setPanel("right", true, {focusInput: true}); }}));
   out.push({ic: uiTheme === "dark" ? "ti-sun" : "ti-moon", label: uiTheme === "dark" ? "Đổi giao diện Sáng" : "Đổi giao diện Tối", run: () => ui("uiTheme")});
   out.push({ic: view === "dash" ? "ti-cube" : "ti-layout-dashboard", label: view === "dash" ? "Chuyển sang cảnh 3D" : "Về bảng điều khiển", hint:"V", run: () => setView(view === "dash" ? "world" : "dash")});
   out.push({ic:"ti-photo", label:"Ngắm cảnh hội quán", hint:"H", run: () => ui("scenic")});

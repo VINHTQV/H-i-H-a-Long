@@ -4,8 +4,9 @@ Bảng làm việc nhiều agent (Claude, Codex, Gemini) của Hội trưởng. 
 
 ## Luôn đúng
 - Trả lời Hội trưởng bằng tiếng Việt. Kết luận trước, ngắn; văn bản dài để trong file, chat chỉ đưa kết luận và đường dẫn.
+- Viết theo skill `humanizer` (cài ở ~/.claude/skills, 06/12): mỗi câu thêm thông tin mới, bỏ câu đệm/mở màn/chốt lặp, không thổi phồng, không in đậm và gạch ngang dài tràn lan. Codex, Gemini nhận cùng luật qua `WRITING_RULES` trong server.py.
 - Hội trưởng quyết cuối. Không nộp đơn, chào giá hay gửi tin ra ngoài thay Hội trưởng. Không nhập mật khẩu.
-- Dữ liệu Freelance và Công ty tách hẳn; không đưa dữ liệu công ty vào tài khoản AI cá nhân (việc h16).
+- Dữ liệu Freelance và Công ty tách hẳn, không chép qua lại. h16 xong 06/12: Hội trưởng báo công ty đồng ý dùng tài khoản AI cá nhân cho việc công ty; vẫn chỉ làm trên nội dung Hội trưởng đưa vào, không ghi mật khẩu, khoá, dữ liệu khách vào sổ.
 - Mỗi thành viên chỉ ghi file trong `agents/<tên>/`. Chỉ Claude gọi thành viên khác.
 - Commit khi được giao; GitHub công khai chỉ nhận bản sạch (không thông tin công ty, không dữ liệu bàn tròn).
 

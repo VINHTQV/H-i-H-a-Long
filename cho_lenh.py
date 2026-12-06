@@ -1,11 +1,16 @@
 """Chờ lệnh Hội trưởng gửi Claude trên bàn tròn — dùng cho phiên trực (chạy nền, không tốn token khi chờ).
 
 Phiên trực chạy:  python cho_lenh.py   (Bash run_in_background)
-Script đứng chờ, KHÔNG in gì, cho tới khi:
-  - công tắc "Claude trực" trên bảng đang BẬT (data.json → watch.on), và
+Script đứng chờ, KHÔNG in gì, cho tới khi ở MỘT trong hai nhóm (h11: Freelance, Công ty – mỗi nhóm một data.json):
+  - công tắc "Claude trực" trên bảng của nhóm đó đang BẬT (watch.on), và
   - có tin Hội trưởng gửi Claude (to có "claude", hoặc không ghi người nhận) mà Claude chưa trả lời,
-    và số seq lớn hơn lần báo trước (lưu ở .cho_lenh_seq để không báo lặp).
-Khi đó in các lệnh (mỗi dòng một JSON) rồi thoát. Phiên trực xử lý xong thì chạy lại script.
+    và số seq lớn hơn lần báo trước của nhóm đó (lưu ở .cho_lenh_seq để không báo lặp).
+Khi đó in các lệnh (mỗi dòng một JSON, có "ws": nhóm) rồi thoát. Phiên trực xử lý xong thì chạy lại script.
+  - "ws": "congty"  → trả lời bằng  python claude.py say --ws congty "..."
+  - "dm": "claude"  → chat riêng: thêm --dm (không trả lời ra bàn tròn).
+  - "debate": <số tin> → tranh luận đã xong 2 vòng: đọc các tin sau tin đó trên bảng (data.json), tổng kết lên bàn tròn.
+  - "goal": "g1"    → việc lớn: chia việc con bằng  claude.py task add g1 --owner codex|gemini|claude "..."
+  - "kind": "review", "sub": "g1.2" → agent báo xong việc con: đọc báo cáo rồi  claude.py task done|redo g1.2
 Tắt công tắc: script cứ đứng chờ, phiên trực không bị đánh thức, không tốn token.
 """
 import json
@@ -14,11 +19,15 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(ROOT, "data.json")
+WS_DATA = {"freelance": os.path.join(ROOT, "data", "freelance", "data.json"),
+           "congty": os.path.join(ROOT, "data", "congty", "data.json")}
+OLD_DATA = os.path.join(ROOT, "data.json")   # trước h11
 MARK = os.path.join(ROOT, ".cho_lenh_seq")
 
 
 def read(path, default):
+    if not os.path.exists(path):
+        return default
     for _ in range(5):
         try:
             with open(path, encoding="utf-8") as f:
@@ -28,36 +37,65 @@ def read(path, default):
     return default
 
 
-def pending(state, after):
+def data_path(ws):
+    p = WS_DATA[ws]
+    return OLD_DATA if ws == "freelance" and not os.path.exists(p) and os.path.exists(OLD_DATA) else p
+
+
+def pending(state, after, ws):
     out = []
     for m in state.get("messages", []):
-        if m.get("from") != "user" or m.get("kind") not in ("ask", None):
+        is_cmd = m.get("from") == "user" and m.get("kind") in ("ask", None)
+        # h7: nhờ Claude tổng kết tranh luận; h15: nhờ Claude duyệt việc con agent báo XONG
+        is_debate = m.get("from") == "system" and m.get("kind") in ("debate", "review")
+        if not (is_cmd or is_debate):
             continue
         seq = m.get("seq") or 0
         if seq <= after or "claude" not in (m.get("to") or ["claude"]) or "claude" in (m.get("seen_by") or []):
             continue
-        out.append({"seq": seq, "time": m.get("time"), "to": m.get("to"), "text": m.get("text", ""),
-                    "files": [f.get("path") for f in m.get("files") or []]})
+        item = {"ws": ws, "seq": seq, "time": m.get("time"), "to": m.get("to"), "text": m.get("text", ""),
+                "files": [f.get("path") for f in m.get("files") or []]}
+        if is_debate:
+            item["kind"] = m["kind"]
+            item["debate" if m["kind"] == "debate" else "sub"] = m.get("debate") or m.get("sub")
+        if m.get("goal"):   # h13: việc lớn cần chia việc con (claude.py task add ...)
+            item["goal"] = m["goal"]
+        if m.get("dm"):   # chat riêng Hội trưởng ↔ Claude (h12): trả lời bằng  claude.py say --dm "..."
+            item["dm"] = m["dm"]
+        out.append(item)
     return out
+
+
+def load_marks():
+    marks = read(MARK, {})
+    if "seq" in marks:   # dạng cũ {"seq": n} = nhóm freelance
+        marks = {"freelance": marks["seq"]}
+    for ws in WS_DATA:
+        if ws not in marks:   # lần đầu thấy nhóm: chỉ báo lệnh mới từ giờ, không báo lại lịch sử cũ
+            msgs = read(data_path(ws), {}).get("messages", [])
+            marks[ws] = max((m.get("seq") or 0 for m in msgs if m.get("from") == "user"), default=0)
+    return marks
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    after = read(MARK, {}).get("seq", 0) if os.path.exists(MARK) else 0
-    if after == 0:   # lần đầu: chỉ báo lệnh mới từ giờ, không báo lại lịch sử cũ
-        after = max((m.get("seq") or 0 for m in read(DATA, {}).get("messages", []) if m.get("from") == "user"), default=0)
-        with open(MARK, "w", encoding="utf-8") as f:
-            json.dump({"seq": after}, f)
+    marks = load_marks()
+    with open(MARK, "w", encoding="utf-8") as f:
+        json.dump(marks, f)
     while True:
-        state = read(DATA, {})
-        if (state.get("watch") or {"on": True}).get("on", True):
-            new = pending(state, after)
-            if new:
-                with open(MARK, "w", encoding="utf-8") as f:
-                    json.dump({"seq": max(n["seq"] for n in new)}, f)
-                for n in new:
-                    print(json.dumps(n, ensure_ascii=False))
-                return
+        found = []
+        for ws in WS_DATA:
+            state = read(data_path(ws), {})
+            if state and (state.get("watch") or {"on": True}).get("on", True):
+                found += pending(state, marks[ws], ws)
+        if found:
+            for n in found:
+                marks[n["ws"]] = max(marks[n["ws"]], n["seq"])
+            with open(MARK, "w", encoding="utf-8") as f:
+                json.dump(marks, f)
+            for n in found:
+                print(json.dumps(n, ensure_ascii=False))
+            return
         time.sleep(3)
 
 

@@ -181,7 +181,13 @@ body.dashmode[data-ui-theme="dark"] .who.ban,body.dashmode[data-ui-theme="dark"]
 .chbtn{display:inline-flex;align-items:center;gap:5px;border:1px solid transparent;background:transparent;border-radius:8px;padding:4px 10px;font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap}
 .chbtn:hover{background:var(--surface);border-color:var(--border)}
 .chbtn.on{background:var(--surface);border-color:var(--border);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.06)}
-.chbtn.locked{opacity:.72}
+.channels{scrollbar-width:none}
+.channels::-webkit-scrollbar{display:none}
+#right .chbtn{gap:4px;padding-left:8px;padding-right:8px}
+.chbtn .chn{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#d7263d;color:#fff;font-size:10px;line-height:16px;text-align:center}
+#right.dmmode .members,#right.dmmode .quick{display:none}
+.dmempty{display:flex;gap:8px;align-items:flex-start;margin:14px 6px;color:var(--text-2);font-size:12.5px;line-height:1.5}
+.dmempty .ti{font-size:15px;margin-top:2px}
 .chbtn .ti{font-size:13px;vertical-align:0}
 
 .members{display:flex;gap:6px;flex-wrap:wrap;padding:9px 14px 4px}
@@ -869,7 +875,8 @@ body:not(.dashmode) #right header .hbtn span{display:none}
   #right header{padding:8px 10px!important;gap:8px}
   #right header h2{font-size:16px!important}
   #right header .face,#right header > .face{width:30px;height:30px}
-  #right .channels{display:none}
+  #right .channels{display:flex;padding:5px 10px!important;scrollbar-width:none}
+  #right .chbtn{flex:none;font-size:12px;padding:4px 9px}
   #right .members{flex-wrap:nowrap;overflow-x:auto;padding:6px 10px!important;gap:6px;scrollbar-width:none}
   #right .members::-webkit-scrollbar{display:none}
   #right .mem{flex:none;font-size:12px;padding:2px 9px 2px 2px}
@@ -889,3 +896,63 @@ body:not(.dashmode) #right header .hbtn span{display:none}
 .bub .mdc table{display:block;max-width:100%;overflow-x:auto}
 .mdfiles{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 .mdf{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* h11: nhóm Công ty có viền xanh trên cùng để không nhầm với Freelance */
+body.ws-congty{box-shadow:inset 0 3px 0 #2f6fdf}
+body.ws-congty .wsbtn.on{border-color:#2f6fdf;color:#2f6fdf}
+
+/* h4: màn Kiểm tra máy */
+.ck-list{padding:4px 0}
+.ck-row{display:grid;grid-template-columns:22px minmax(120px,200px) 1fr;gap:4px 10px;align-items:start;padding:8px 14px;border-bottom:1px solid var(--border-s);font-size:13px}
+.ck-row:last-child{border-bottom:0}
+.ck-row span{color:var(--text-2);overflow-wrap:anywhere}
+.ck-row small{grid-column:2 / -1;color:#b45309}
+.ck-ok{color:#16a34a}.ck-bad{color:#d7263d}.ck-opt{color:#9aa1b2}
+@media (max-width:520px){.ck-row{grid-template-columns:22px 1fr}.ck-row span{grid-column:2}}
+
+/* h6: trang Hoạt động */
+.act-live header{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-s)}
+.act-live header small{color:var(--text-2);margin-left:auto;font-size:11.5px}
+.act-steps{margin:0;padding:8px 14px 10px 34px;font-size:12.5px;display:flex;flex-direction:column;gap:4px}
+.act-steps li{overflow-wrap:anywhere}
+.act-steps time{font-family:Consolas,monospace;font-size:11px;color:var(--text-2);margin-right:8px}
+.act-table{display:flex;flex-direction:column}
+.act-row{display:grid;grid-template-columns:26px 70px 90px 60px 70px 1fr;gap:4px 10px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--border-s);font-size:12.5px}
+.act-row:last-child{border-bottom:0}
+.act-row small{grid-column:2 / -1;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.act-st{display:inline-flex;gap:5px;align-items:center}
+.act-row.ok .act-st{color:#16a34a}
+.act-row.error .act-st,.act-row.down .act-st,.act-row.auth .act-st,.act-row.quota .act-st,.act-row.net .act-st{color:#d7263d}
+.act-row.busy .act-st,.act-row.cut .act-st{color:#b45309}
+@media (max-width:520px){.act-row{grid-template-columns:26px 1fr 1fr}.act-row span:nth-of-type(3),.act-row span:nth-of-type(4){display:none}}
+
+/* h7/h8: tranh luận, sửa sai, nhờ kiểm */
+.quick .qdebate{display:inline-flex;align-items:center;gap:4px;border-color:#b45309;color:#b45309}
+.sys.debate{background:#fff7ed;border-color:#fdba74;color:#7c2d12}
+.fixes{display:flex;flex-direction:column;gap:4px;margin-top:6px}
+.fix{display:flex;gap:6px;align-items:flex-start;font-size:12px;background:#fef2f2;border:1px solid #fecaca;color:#7f1d1d;border-radius:8px;padding:5px 8px}
+.fix .ti{margin-top:2px}
+.fix em{color:#9f1239}
+.bub .t .chk{font-size:11px;padding:0;margin-left:2px;opacity:.75}
+.bub .t .chk:hover{opacity:1;text-decoration:underline}
+
+/* h13–h15: trang Điều phối */
+.goal-new{display:flex;flex-direction:column;gap:8px;padding:12px 14px}
+.goal-new input,.goal-new textarea{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:inherit;background:var(--surface);color:var(--text)}
+.goal-act{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.goal-act small{color:var(--text-2);flex:1;min-width:220px}
+.goal header{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border-s)}
+.goal header small{color:var(--text-2);margin-left:auto}
+.goal-st{font-size:11.5px;padding:2px 8px;border-radius:10px;background:var(--surface-2)}
+.goal.review .goal-st,.goal.escalated .goal-st{background:#fef3c7;color:#92400e}
+.goal.done .goal-st{background:#dcfce7;color:#166534}
+.goal-desc{margin:8px 14px;color:var(--text-2);font-size:12.5px;white-space:pre-wrap}
+.sub-table{display:flex;flex-direction:column}
+.sub-row{display:grid;grid-template-columns:50px 1fr 90px 130px 110px 80px;gap:4px 10px;align-items:center;padding:7px 14px;border-top:1px solid var(--border-s);font-size:12.5px}
+.sub-title small{display:block;color:#b45309}
+.sub-who{display:inline-flex;gap:5px;align-items:center}
+.sub-st{display:inline-flex;gap:5px;align-items:center}
+.sub-meta{color:var(--text-2);font-size:11.5px}
+.sub-row.done .sub-st{color:#16a34a}.sub-row.review .sub-st{color:#2f6fdf}.sub-row.redo .sub-st,.sub-row.escalated .sub-st{color:#b45309}
+.sub-row.escalated{background:#fffbeb}
+@media (max-width:760px){.sub-row{grid-template-columns:44px 1fr}.sub-row>span:nth-child(n+3){grid-column:2}}
