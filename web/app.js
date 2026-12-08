@@ -3,6 +3,19 @@ let marked = null, DOMPurify = null;
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+/* Dựng phần tử DOM không qua chuỗi HTML: dom("b", {className: "x", dataset: {k: 1}}, "chữ", con…). Chữ đi vào text node, không bao giờ thành HTML. */
+const dom = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for(const [k, v] of Object.entries(props)){
+    if(k === "dataset") Object.assign(el.dataset, v);
+    else if(k === "style") el.setAttribute("style", v);
+    else if(k in el) el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat().filter(x => x != null && x !== false).map(x => x instanceof Node ? x : String(x)));
+  return el;
+};
+const tiIcon = cls => dom("i", {className: "ti " + cls});
 const NAMES = {claude:"Claude", codex:"Codex", gemini:"Gemini", user:"Hội trưởng"};
 const OWNER_NAME = {claude:"Claude", codex:"Codex", gemini:"Gemini", ban:"Hội trưởng", user:"Hội trưởng"};
 const INIT = {claude:"C", codex:"Cx", gemini:"G"};
@@ -15,7 +28,9 @@ let toSel = JSON.parse(localStorage.getItem("toSel") || '["claude"]');
 const PAGES = [["home","Tổng quan","ti-layout-dashboard"], ["jobs","Nhiệm vụ Upwork","ti-briefcase"], ["tasks","Việc hội","ti-checklist"],
                ["decisions","Sắc lệnh","ti-crown"], ["log","Nhật ký","ti-history"], ["reports","Báo cáo","ti-file-text"], ["aitasks","Task AI","ti-robot"],
                ["checkup","Kiểm tra máy","ti-stethoscope"], ["activity","Hoạt động","ti-activity"],
-               ["coord","Điều phối","ti-sitemap"]];
+               ["coord","Điều phối","ti-sitemap"], ["phien","Phiên Claude","ti-users-group"]];   // "phien": chỉ nhóm Công ty
+// Trang theo nhóm: Công ty không có Nhiệm vụ Upwork; Freelance không có Phiên Claude.
+const pagesNow = () => PAGES.filter(([k]) => wsNow() === "congty" ? k !== "jobs" : k !== "phien");
 let view = localStorage.getItem("view") === "world" ? "world" : "dash";
 let uiTheme = localStorage.getItem("uiTheme") === "dark" ? "dark" : "light";
 let dPage = PAGES.some(p => p[0] === localStorage.getItem("dPage")) ? localStorage.getItem("dPage") : "home";
@@ -86,6 +101,16 @@ const logoURL = dragonCanvas(160).toDataURL();
 $("#logoImg").src = crestURL; $("#charterLogo").src = crestURL; $("#dLogo").src = crestURL;
 document.querySelector("link[rel=icon]")?.remove();
 const fav = document.createElement("link"); fav.rel = "icon"; fav.href = crestURL; document.head.appendChild(fav);
+/* Nhóm Công ty (07/12): logo riêng web/logo_hoi.png (ảnh Hội trưởng gửi, không đưa lên git công khai).
+   Không có file thì giữ huy hiệu vẽ sẵn. */
+let crestTried = false;
+function tryOwnCrest(){
+  if(crestTried || wsNow() !== "congty") return;
+  crestTried = true;
+  const im = new Image();
+  im.onload = () => { ["#logoImg", "#charterLogo", "#dLogo"].forEach(s => { const el = $(s); if(el) el.src = im.src; }); fav.href = im.src; };
+  im.src = "/logo_hoi.png";
+}
 
 function applyUiTheme(t){
   uiTheme = t === "dark" ? "dark" : "light";
@@ -157,7 +182,7 @@ async function openMdLib(){
   try{
     const r = await api("/api/mdlist");
     $("#mdTitle").textContent = "Thư viện báo cáo (" + r.files.length + " file)";
-    $("#mdBody").innerHTML = r.files.length ? `<p class="lead">File .md trong thư mục freelancers, file mới sửa nằm trên.</p><div class="mdlib">${r.files.map(f => `<button class="mdf" data-md="${esc(f.path)}"><i class="ti ti-file-text"></i><span>${esc(f.path)}</span><small>${new Date(f.mtime*1000).toLocaleString("vi-VN",{dateStyle:"short",timeStyle:"short"})}</small></button>`).join("")}</div>` : "<p>Chưa có file .md nào.</p>";
+    $("#mdBody").innerHTML = r.files.length ? `<p class="lead">File .md trong thư mục ${wsNow() === "congty" ? "Hội quán" : "freelancers"}, file mới sửa nằm trên.</p><div class="mdlib">${r.files.map(f => `<button class="mdf" data-md="${esc(f.path)}"><i class="ti ti-file-text"></i><span>${esc(f.path)}</span><small>${new Date(f.mtime*1000).toLocaleString("vi-VN",{dateStyle:"short",timeStyle:"short"})}</small></button>`).join("")}</div>` : "<p>Chưa có file .md nào.</p>";
     $("#mdView").classList.remove("hide");
   }catch(e){ toast("Không đọc được thư viện: " + e.message); }
 }
@@ -214,11 +239,15 @@ function renderHud(){
   $("#gMotto").textContent = (g?.motto ? "“" + g.motto + "” · " : "") + "Hội trưởng: Trần Quốc Vinh";
   const want = state.jobs.filter(j => j.status === "want").length, applied = state.jobs.filter(j => j.status === "applied").length;
   const pend = state.decisions.filter(d => !d.choice).length, done = state.tasks.filter(t => t.status === "done").length;
-  $("#chips").innerHTML = `
-    <div class="chip"><i class="ti ti-clipboard-list"></i>Nhận <b>${want}</b> · nộp <b>${applied}</b></div>
-    <div class="chip"><i class="ti ti-crown"></i>Sắc lệnh chờ <b>${pend}</b></div>
-    <div class="chip"><i class="ti ti-checklist"></i>Việc xong <b>${done}/${state.tasks.length}</b></div>
-    <div class="chip"><i class="ti ti-diamond"></i>Connects <b>${state.connects}</b><button class="pm" data-conn="-1" aria-label="Bớt"><i class="ti ti-minus"></i></button><button class="pm" data-conn="1" aria-label="Thêm"><i class="ti ti-plus"></i></button></div>`;
+  const CT = wsNow() === "congty";   // Công ty: đếm phiên Claude thay cho nhiệm vụ Upwork, bỏ Connects
+  const chip = (ic, ...kids) => dom("div", {className: "chip"}, tiIcon(ic), ...kids);
+  const pm = (d, label, ic) => dom("button", {className: "pm", dataset: {conn: d}, "aria-label": label}, tiIcon(ic));
+  $("#chips").replaceChildren(
+    CT ? chip("ti-users-group", "Phiên đang làm ", dom("b", {}, `${phList.filter(s => s.status === "dang_lam").length}/${phList.length}`))
+       : chip("ti-clipboard-list", "Nhận ", dom("b", {}, want), " · nộp ", dom("b", {}, applied)),
+    chip("ti-crown", "Sắc lệnh chờ ", dom("b", {}, pend)),
+    chip("ti-checklist", "Việc xong ", dom("b", {}, `${done}/${state.tasks.length}`)),
+    ...(CT ? [] : [chip("ti-diamond", "Connects ", dom("b", {}, state.connects), pm("-1", "Bớt", "ti-minus"), pm("1", "Thêm", "ti-plus"))]));
 }
 
 /* ---------- Bàn tròn (chat) ---------- */
@@ -348,6 +377,9 @@ $("#fName").addEventListener("input", () => $("#fErr").textContent = "");
 function apply(s){
   const j = JSON.stringify(s); if(j === lastJson) return;
   lastJson = j; state = s;
+  // Gắn nhóm ngay khi có dữ liệu (mở thẳng vào cảnh 3D thì renderDash chưa chạy: nút nhanh, logo phải đúng nhóm)
+  document.body.classList.toggle("ws-congty", wsNow() === "congty");
+  tryOwnCrest();
   if(!s.guild) $("#charter").classList.remove("hide");
   $("#dSyncTime").textContent = fmtTime(new Date().toISOString());
 
@@ -384,7 +416,9 @@ function apply(s){
   renderChannels();
   renderFab();
   world?.sync(state);
+  if(!gfxReady){ gfxReady = true; showGfxOff(); if(gfxOff()) world?.setPaused(true); }   // g3.2: biết nhóm (Công ty) mới áp Tắt 3D
 }
+let gfxReady = false;
 
 async function poll(manual){
   try{
@@ -417,6 +451,7 @@ document.addEventListener("click", async e => {
   if(b.dataset.cam){ world?.fly(b.dataset.cam); return; }
   if(b.dataset.ui){ ui(b.dataset.ui); return; }
   if(b.dataset.theme){ pickTheme(b.dataset.theme); return; }
+  if(b.dataset.gfx){ pickGfx(b.dataset.gfx); return; }
   if(b.dataset.sc){ sc(b.dataset.sc); return; }
   if(b.dataset.at){ insertMention(b.dataset.at); return; }
   if(b.id === "atBtn"){ atButton(); return; }
@@ -714,15 +749,53 @@ function ui(n){
   else if(n === "refresh"){ poll(true); pollUsage(true); if(dPage === "reports") loadMdFiles(); }
   else if(n === "mdReload"){ mdFiles = null; renderDash(); loadMdFiles(); }
   else if(n === "theme") toggleThemeMenu();
+  else if(n === "dragons"){ rongOn = !rongOn; localStorage.setItem("rongOn", rongOn ? "1" : "0"); world?.setDragons?.(rongOn); renderDragonBtn(); toast(rongOn ? "Đã bật rồng" : "Đã tắt rồng"); }
   else if(n === "help") $("#help").classList.toggle("hide");
 }
+/* Nút bật/tắt 5 rồng Ngũ hành trong cảnh 3D (07/12), nhớ trong trình duyệt */
+let rongOn = localStorage.getItem("rongOn") !== "0";
+function renderDragonBtn(){
+  const b = $("#dragonBtn"); if(!b) return;
+  b.classList.toggle("off", !rongOn); b.title = rongOn ? "Tắt rồng" : "Bật rồng";
+  b.querySelector("i").className = "ti " + (rongOn ? "ti-flame" : "ti-flame-off");
+}
+renderDragonBtn();
 
 /* ---------- Phong cách bản đồ 3D ---------- */
 const THEME_LIST = [["anime","Anime","#ff7eb6"],["day","Ban ngày","#6ec6ff"],["sunset","Hoàng hôn","#f28a2e"],["night","Đêm đèn lồng","#1d2b53"],["winter","Mùa đông","#eef5ff"],["blossom","Hoa anh đào","#ffc2dc"],["dusk","Chạng vạng","#8a7aa8"]];
 let theme = localStorage.getItem("theme") || "anime";
 if(!THEME_LIST.some(t => t[0] === theme)) theme = "anime";
-function renderThemeMenu(){ $("#thMenu").innerHTML = `<b>Phong cách bản đồ <kbd>M</kbd></b>` + THEME_LIST.map(([k, n, c]) => `<button data-theme="${k}" class="${k === theme ? "on" : ""}"><span class="sw2" style="background:${c}"></span>${n}</button>`).join(""); }
-function pickTheme(k){ theme = k; localStorage.setItem("theme", k); world?.setTheme(k); renderThemeMenu(); toast("Bản đồ: " + THEME_LIST.find(t => t[0] === k)[1]); }
+function renderThemeMenu(){
+  const themes = THEME_LIST.map(([k, n, c]) => dom("button", {dataset: {theme: k}, className: k === theme ? "on" : ""}, dom("span", {className: "sw2", style: "background:" + c}), n));
+  const gfxPart = wsNow() !== "congty" ? [] : [dom("b", {className: "gfxh"}, "Đồ họa"),
+    dom("div", {className: "gfx"}, GFX_LIST.map(([k, n, tip]) => dom("button", {dataset: {gfx: k}, className: k === gfx ? "on" : "", title: tip}, n)))];
+  $("#thMenu").replaceChildren(dom("b", {}, "Phong cách bản đồ ", dom("kbd", {}, "M")), ...themes, ...gfxPart);
+}
+function pickTheme(k){ theme = k; localStorage.setItem("theme", k); world?.setTheme(k); renderThemeMenu(); toast("Bản đồ: " + THEME_LIST.find(t => t[0] === k)[1] + (wsNow() === "congty" && gfx === "phim" && GFX_THEMES.includes(k) ? " · cảnh phim (bake Blender)" : "")); }
+/* g3.2 · Mức đồ họa (chỉ nhóm Công ty): Phim = cảnh bake Blender khi bản đồ Đêm/Chạng vạng, Chuẩn = cảnh cũ, Tắt 3D = ảnh tĩnh. */
+const GFX_LIST = [["phim", "Phim", "Cảnh bake Blender (bản đồ Đêm đèn lồng / Chạng vạng) + bloom mềm"], ["chuan", "Chuẩn", "Cảnh 3D dựng bằng code như trước"], ["tat", "Tắt 3D", "Không vẽ 3D, chỉ hiện ảnh tĩnh – bảng việc vẫn dùng bình thường"]];
+const GFX_THEMES = ["night", "dusk"];
+let gfx = localStorage.getItem("doHoa") || "phim";
+if(!GFX_LIST.some(g => g[0] === gfx)) gfx = "phim";
+const gfxOff = () => state?.khong_gian === "congty" && gfx === "tat";   // không gọi wsNow(): hàm đó khai báo phía dưới
+function showGfxOff(){
+  document.body.classList.toggle("tat3d", gfxOff());
+  if(!gfxOff()) return;
+  let el = $("#tat3dImg");
+  if(!el){
+    el = document.createElement("div"); el.id = "tat3dImg"; el.className = "tat3d";
+    el.innerHTML = `<span>Đã tắt 3D · bật lại trong menu bản đồ (<kbd>M</kbd>) → Đồ họa</span>`;
+    $("#scene").appendChild(el);
+    fetch("/api/canh3d").then(r => r.ok ? r.json() : {}).then(i => { if(i.anh) el.style.backgroundImage = "url(/canh3d/du_phong_toan_canh.jpg)"; }).catch(() => {});
+  }
+}
+function pickGfx(k){
+  gfx = k; localStorage.setItem("doHoa", k); showGfxOff(); renderThemeMenu();
+  if(k === "tat"){ world?.setPaused(true); toast("Đã tắt cảnh 3D – bảng việc vẫn dùng bình thường"); return; }
+  const done = () => { world?.setQuality?.(k); world?.setPaused(view === "dash"); };
+  if(world) done(); else if(view !== "dash") ensureWorld()?.then(done);
+  toast(k === "phim" ? (GFX_THEMES.includes(theme) ? "Đồ họa Phim: cảnh bake Blender" : "Đồ họa Phim: cảnh bake hiện khi chọn bản đồ Đêm đèn lồng / Chạng vạng") : "Đồ họa Chuẩn: cảnh 3D như trước");
+}
 function cycleTheme(){ const i = THEME_LIST.findIndex(t => t[0] === theme); pickTheme(THEME_LIST[(i + 1) % THEME_LIST.length][0]); }
 function toggleThemeMenu(force){
   const m = $("#thMenu"), open = force ?? m.classList.contains("hide");
@@ -783,10 +856,10 @@ document.addEventListener("keydown", e => {
   }
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key, TABS = {"1":"quests", "2":"decrees", "3":"tasks"};
   if(scenic && !["h","m","?"].includes(k)) return;
-  if(view === "dash" && /^[0-9]$/.test(k) && PAGES[(Number(k) + 9) % 10]){ homeReturn = null; goPage(PAGES[(Number(k) + 9) % 10][0]); }
+  if(view === "dash" && /^[0-9]$/.test(k) && pagesNow()[(Number(k) + 9) % 10]){ homeReturn = null; goPage(pagesNow()[(Number(k) + 9) % 10][0]); }
   else if(TABS[k]){ tab = TABS[k]; setPanel("left", true); if(state) renderLeft(); }
   else if(k === "v") setView(view === "dash" ? "world" : "dash");
-  else if(k === "q"){ if(view === "dash"){ homeReturn = null; goPage("jobs"); } else ui("quests"); }
+  else if(k === "q" && wsNow() !== "congty"){ if(view === "dash"){ homeReturn = null; goPage("jobs"); } else ui("quests"); }
   else if(k === "c") ui("chat");
   else if(k === "h") ui("scenic");
   else if(k === "m"){ if(view === "dash") return; cycleTheme(); }
@@ -840,6 +913,9 @@ const worldCtx = {
   $, esc, NAMES, rank, dragonCanvas, toast, waitingSet, toggleTo,
   get state(){ return state; }, get toSel(){ return toSel; },
   openJob(id){ openJobDetail(id); },
+  pickSession(id){ phTarget = id; phManual = true; setView("dash"); goPage("phien"); },
+  get glb3d(){ return wsNow() === "congty"; },   // g3.2: chỉ nhóm Công ty dùng cảnh bake Blender
+  onGlb(st){ if(st === "fail") toast("Chưa nạp được cảnh bake – dùng cảnh 3D thường"); },   // nhóm Công ty: bấm nhân vật phiên Claude trong cảnh 3D
   openTab(a){
     if(a === "questsS"){ tab = "quests"; qFilter = "S"; }
     else if(a === "quests"){ tab = "quests"; qFilter = "all"; }
@@ -852,11 +928,14 @@ const worldCtx = {
 let worldLoading = null;
 function ensureWorld(){
   if(world || worldLoading) return worldLoading;
+  if(gfxOff()){ showGfxOff(); return null; }   // g3.2: Tắt 3D → không dựng cảnh, không tốn GPU
   worldLoading = (async () => {
     try {
       const { buildWorld } = await import("./world.js");
-      world = buildWorld(worldCtx); world.setTheme(theme); world.setPaused(view === "dash");
+      world = buildWorld(worldCtx); world.setQuality(gfx === "tat" ? "chuan" : gfx); world.setTheme(theme); world.setPaused(view === "dash" || gfxOff());
+      world.setDragons?.(rongOn);
       if(state) world.sync(state);
+      if(wsNow() === "congty"){ phKey = ""; loadPhien(); }   // nhân vật phiên Claude
     } catch(err){ console.error(err); worldLoading = null; toast("Không tải được cảnh 3D – bảng việc và bàn tròn vẫn dùng bình thường"); }
   })();
   return worldLoading;
@@ -1002,6 +1081,91 @@ async function loadCheckup(){
   checkBusy = false;
   if(view === "dash" && dPage === "checkup") renderDash(true);
 }
+/* ---------- Nhóm Công ty: phiên Claude trên máy (mỗi phiên một nhân vật Claude) + chuyển tin qua Claude trực ---------- */
+let phList = [], phBox = {tin:[], truc:false}, phGoiY = [], phDraft = "", phTarget = "", phManual = false, phSgTimer = null, phBusy = false, phKey = "";
+const PH_ST = {dang_lam:["Đang làm","#2563c9"], cho_duyet:["Chờ Hội trưởng","#c2410c"], xong:["Vừa xong","#15803d"], loi:["Lỗi","#b91c1c"], ranh:["Rảnh","#64748b"]};
+const PH_OB = {cho:["ti-clock","chờ Claude trực"], da_chuyen:["ti-circle-check","đã chuyển"], xep_hang:["ti-hourglass","xếp hàng"], loi:["ti-alert-triangle","lỗi"]};
+const phClip = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+async function loadPhien(){
+  if(wsNow() !== "congty") return;
+  try{
+    const [p, h] = await Promise.all([api("/api/phien"), api("/api/phien/hop-thu")]);
+    phList = p.phien || []; phBox = h;
+    const key = JSON.stringify([phList.map(s => [s.id, s.status, s.updated]), h]);
+    if(key === phKey) return;
+    phKey = key;
+    world?.syncSessions?.(phList);
+    if(state) renderHud();
+    if(view === "dash" && dPage === "phien") renderPhienParts();
+    else if(view === "dash" && dPage === "home") renderDash(true);
+  }catch(e){ /* bảng Freelance hoặc mất kết nối: bỏ qua lượt này */ }
+}
+setInterval(() => { if(!document.hidden && wsNow() === "congty" && (dPage === "phien" || dPage === "home" || view !== "dash")) loadPhien(); }, 4000);
+function phCrewHtml(){
+  if(!phList.length) return `<p class="lead">Chưa thấy phiên Claude nào trên máy trong 14 ngày gần đây.</p>`;
+  return `<div class="ph-grid">${phList.map(s => { const [lb, c] = PH_ST[s.status] || [esc(s.status), "#64748b"]; return `
+    <div class="ph-card ${s.id === phTarget ? "on" : ""}" data-ph-pick="${esc(s.id)}" title="Bấm để chọn làm phiên nhận tin">
+      <div class="ph-head"><b>${esc(phClip(s.title, 40))}</b><span class="ph-st" style="--c:${c}">${lb}</span></div>
+      <small class="ph-proj">${esc(s.project || "")} · ${fmtWhen(s.updated)}</small>
+      ${s.prompt ? `<div class="ph-line"><i class="ti ti-message"></i>${esc(phClip(s.prompt, 140))}</div>` : ""}
+      ${s.reply ? `<div class="ph-line reply"><i class="ti ti-robot"></i>${esc(phClip(s.reply, 220))}</div>` : ""}
+    </div>`; }).join("")}</div>`;
+}
+function phOutHtml(){
+  const list = (phBox.tin || []).slice(0, 6);
+  return `<div class="ph-truc ${phBox.truc ? "on" : ""}"><i class="ti ${phBox.truc ? "ti-eye" : "ti-eye-off"}"></i>${phBox.truc ? "Claude trực đang canh hộp thư" : "Claude trực chưa canh (bật Trực trên bàn tròn) – tin sẽ chờ"}</div>` +
+    (list.length ? list.map(m => { const [ic, lb] = PH_OB[m.status] || ["ti-point", esc(m.status)]; return `<div class="ph-ob ${esc(m.status)}" title="${esc(m.note || "")}"><i class="ti ${ic}"></i><b>${esc(phClip(m.target_title, 26))}</b> · ${lb} · ${esc(phClip(m.text, 70))}</div>`; }).join("") : `<small>Chưa có tin nào.</small>`);
+}
+function phSuggestHtml(){
+  return phGoiY.length ? `<span class="ph-hint">Hợp với:</span>` + phGoiY.map(g => `<button class="ph-sg ${g.id === phTarget ? "on" : ""}" data-ph-pick="${esc(g.id)}" title="Khớp: ${esc(g.hits.join(", "))}">${esc(phClip(g.title, 22))} ${g.pct}%</button>`).join("")
+    : phDraft.trim() ? `<span class="ph-hint">Chưa đoán được phiên nào – bấm chọn một phiên bên dưới</span>` : "";
+}
+/* Ô chọn phiên nhận: dựng bằng new Option (chữ là text, không qua HTML). */
+function fillPhTarget(sel){
+  const opt = (text, value, on) => new Option(text, value, on, on);
+  sel.replaceChildren(opt("— chọn phiên nhận —", "", false), ...phList.map(s => opt(`${phClip(s.title, 40)} · ${s.project || ""}`, s.id, s.id === phTarget)));
+}
+function renderPhienParts(){
+  // HTML ghép từ esc(); lọc thêm qua DOMPurify khi thư viện đã tải (CDN lỗi thì vẫn dùng chuỗi đã esc)
+  const set = (id, html) => { const el = $("#" + id); if(el) el.innerHTML = DOMPurify ? DOMPurify.sanitize(html) : html; };
+  set("phCrew", phCrewHtml()); set("phOut", phOutHtml()); set("phSg", phSuggestHtml());
+  const sel = $("#phTarget"); if(sel && document.activeElement !== sel) fillPhTarget(sel);
+}
+async function phSuggest(){
+  if(!phDraft.trim()){ phGoiY = []; renderPhienParts(); return; }
+  try{
+    phGoiY = (await api("/api/phien/phan-loai?text=" + encodeURIComponent(phDraft))).goi_y || [];
+    if(!phManual && phGoiY[0]) phTarget = phGoiY[0].id;
+  }catch(e){ phGoiY = []; }
+  renderPhienParts();
+}
+async function phSend(){
+  const text = phDraft.trim();
+  if(phBusy) return;
+  if(!text || !phTarget) return toast(!text ? "Chưa có nội dung" : "Chưa chọn phiên nhận");
+  phBusy = true;
+  try{
+    const r = await api("/api/phien/chuyen", {text, target: phTarget});
+    phDraft = ""; phGoiY = []; phManual = false; phKey = "";
+    const ta = $("#phMsg"); if(ta) ta.value = "";
+    toast("Đã bỏ vào hộp thư → " + r.tin.target_title);
+    await loadPhien(); renderPhienParts();
+  }catch(e){ toast("Không gửi được: " + e.message); }
+  finally{ phBusy = false; }
+}
+document.addEventListener("click", e => {
+  const p = e.target.closest("[data-ph-pick]");
+  if(p){ phTarget = p.dataset.phPick; phManual = true; renderPhienParts(); return; }
+  const g = e.target.closest("[data-ph-go]");   // từ Tổng quan: mở trang Phiên Claude, chọn sẵn phiên
+  if(g){ phTarget = g.dataset.phGo; phManual = true; goPage("phien"); return; }
+  if(e.target.closest("#phSend")) phSend();
+});
+document.addEventListener("input", e => {
+  if(e.target.id === "phMsg"){ phDraft = e.target.value; clearTimeout(phSgTimer); phSgTimer = setTimeout(phSuggest, 300); }
+});
+document.addEventListener("change", e => { if(e.target.id === "phTarget"){ phTarget = e.target.value; phManual = true; renderPhienParts(); } });
+document.addEventListener("keydown", e => { if(e.target.id === "phMsg" && e.key === "Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); phSend(); } });
+
 async function loadMdFiles(){
   try{ mdFiles = (await api("/api/mdlist")).files; }
   catch(e){ mdFiles = []; toast("Không đọc được thư viện báo cáo: " + e.message); }
@@ -1026,6 +1190,17 @@ function aiTasks(){
 }
 
 const DASH = {
+  phien(){
+    if(wsNow() !== "congty") return `<p class="lead">Trang này chỉ có ở nhóm Công ty.</p>`;
+    if(!phList.length && !phKey) loadPhien();
+    return `<div class="card ph-send"><h3><i class="ti ti-send"></i>Nhắn một phiên Claude</h3>
+        <p class="lead">Mỗi phiên Claude trên máy là một nhân vật Claude. Viết tin, bảng tự đoán phiên hợp nhất; Claude trực chuyển nguyên văn vào phiên đó. Kết quả hiện ở thẻ phiên bên dưới.</p>
+        <textarea id="phMsg" rows="3" placeholder="Vd: kiểm tra GSM phường mới nhận…">${esc(phDraft)}</textarea>
+        <div id="phSg" class="ph-sgs">${phSuggestHtml()}</div>
+        <div class="ph-row"><select id="phTarget"></select><button id="phSend" class="b main"><i class="ti ti-send"></i>Gửi</button></div>
+        <div id="phOut" class="ph-out">${phOutHtml()}</div></div>
+      <div class="card"><h3><i class="ti ti-users-group"></i>Nhân vật Claude (${phList.length}) · Codex · Gemini ở bàn tròn</h3><div id="phCrew">${phCrewHtml()}</div></div>`;
+  },
   aitasksList(){
     const q = dSearchQ.aitasks;
     const list = aiTasks().filter(t => (dF.ai === "all" || (dF.ai === "todo" ? t.st !== "done" : dF.ai === "done" ? t.st === "done" : dF.ai === "rep" ? t.st === "rep" : t.st === "wait" || t.st === "doing"))
@@ -1077,24 +1252,38 @@ const DASH = {
         }).join("")}</div>
       </section>` : "";
 
+    const CT = wsNow() === "congty";   // Công ty: phiên Claude thay cho nhiệm vụ Upwork, không có Connects
+    if(CT && !phList.length && !phKey) loadPhien();
+    const PH_ORD = ["dang_lam", "cho_duyet", "loi", "xong", "ranh"];
+    const phTop = phList.slice().sort((a, b) => PH_ORD.indexOf(a.status) - PH_ORD.indexOf(b.status)).slice(0, 5);
+    const kpiJobs = CT
+      ? kpi("ti-users-group", "#2563c9", `${phList.filter(s => s.status === "dang_lam").length}/${phList.length}`, "Phiên Claude đang làm", `${phList.filter(s => s.status === "cho_duyet").length} phiên chờ Hội trưởng`, 'data-page="phien"') +
+        kpi("ti-target-arrow", "#2f8e42", (state.goals || []).filter(g => g.status !== "done").length, "Việc lớn đang chạy", "giao ở trang Điều phối", 'data-page="coord"')
+      : kpi("ti-briefcase", "#2563c9", open.length, "Nhiệm vụ đang mở", `${rankS} hạng S · ${J.filter(j => j.status === "want").length} đã nhận`, 'data-page="jobs" data-jf="open"') +
+        kpi("ti-send", "#2f8e42", J.filter(j => j.status === "applied").length, "Đã nộp đơn", "chờ khách phản hồi", 'data-page="jobs" data-jf="applied"');
+    const phCard = `<section class="card"><h3><i class="ti ti-users-group"></i>Phiên Claude trên máy<button class="lnk" data-page="phien">Phiên Claude</button></h3>
+          ${phTop.length ? `<div class="topjob-list">${phTop.map(s => { const [lb, c] = PH_ST[s.status] || [esc(s.status), "#64748b"]; return `<div class="topjob">
+            <div class="topjob-main"><b>${esc(phClip(s.title, 48))}</b><small>${esc(s.project || "")} · ${fmtWhen(s.updated)}</small></div>
+            <div class="topjob-act"><span class="ph-st" style="--c:${c}">${lb}</span><button class="ib" data-ph-go="${esc(s.id)}" title="Nhắn phiên này" aria-label="Nhắn phiên này"><i class="ti ti-send"></i></button></div>
+          </div>`; }).join("")}</div>` : '<p class="empty">Đang đọc các phiên Claude trên máy…</p>'}
+        </section>`;
     return `${pendBanner}
     <div class="kpis">
-      ${kpi("ti-briefcase", "#2563c9", open.length, "Nhiệm vụ đang mở", `${rankS} hạng S · ${J.filter(j => j.status === "want").length} đã nhận`, 'data-page="jobs" data-jf="open"')}
-      ${kpi("ti-send", "#2f8e42", J.filter(j => j.status === "applied").length, "Đã nộp đơn", "chờ khách phản hồi", 'data-page="jobs" data-jf="applied"')}
+      ${kpiJobs}
       ${kpi("ti-crown", "#d7263d", pend.length, "Sắc lệnh chờ quyết", pend.length ? "cần Hội trưởng chốt" : `đã chốt đủ ${D.length}/${D.length}`, 'data-page="decisions"')}
       ${kpi("ti-checklist", "#f28a2e", `${done}/${T.length}`, "Việc hội đã xong", `<span class="kprog"><i style="width:${pct}%"></i></span>${pct}%`, 'data-page="tasks" data-tf="open"')}
-      <div class="kpi"><span class="kic" style="--c:#6f42c1"><i class="ti ti-diamond"></i></span><b>${state.connects}</b><span class="kl">Connects còn lại</span><small class="kpm"><button class="pm2" data-conn="-1" aria-label="Bớt 1 Connect">−</button><button class="pm2" data-conn="1" aria-label="Thêm 1 Connect">+</button></small></div>
+      ${CT ? "" : `<div class="kpi"><span class="kic" style="--c:#6f42c1"><i class="ti ti-diamond"></i></span><b>${state.connects}</b><span class="kl">Connects còn lại</span><small class="kpm"><button class="pm2" data-conn="-1" aria-label="Bớt 1 Connect">−</button><button class="pm2" data-conn="1" aria-label="Thêm 1 Connect">+</button></small></div>`}
       ${kpi("ti-users", "#1f9e6e", `${on.length}/${members.length}`, "Thành viên đang trực", members.map(a => `<span class="hdot ${av[a] ? esc(hl[a]?.status || "ok") : "unknown"}" title="${NAMES[a]}: ${esc(av[a] ? HEALTH_LABEL[hl[a]?.status || "ok"] || hl[a]?.status : "chưa cài")}"></span>${NAMES[a]}`).join(" "), 'data-ui="chatOpen" title="Mở bàn tròn"')}
     </div>
     <div class="bento">
       <div class="bento-col">
-        <section class="card"><h3><i class="ti ti-flame"></i>Nhiệm vụ nên ưu tiên<button class="lnk" data-page="jobs" data-jf="open">Bảng nhiệm vụ</button></h3>
+        ${CT ? phCard : `<section class="card"><h3><i class="ti ti-flame"></i>Nhiệm vụ nên ưu tiên<button class="lnk" data-page="jobs" data-jf="open">Bảng nhiệm vụ</button></h3>
           ${top.length ? `<div class="topjob-list">${top.map(j => `<div class="topjob">
             <span class="rk ${rank(j)}">${rank(j)}</span>
             <div class="topjob-main"><a href="${jobURL(j)}" target="_blank" rel="noopener">${esc(j.title_vi || j.title)}</a><small>${esc(j.pay)} · ${esc(j.why)}</small></div>
             <div class="topjob-act">${stBadge(j.status)}<button class="ib" data-jobdetail="${esc(j.id)}" title="Xem chi tiết nhiệm vụ" aria-label="Xem chi tiết nhiệm vụ"><i class="ti ti-file-description"></i></button><button class="ib" data-prop="${esc(j.id)}" title="Soạn proposal" aria-label="Soạn proposal"><i class="ti ti-sparkles"></i></button><button class="ib" data-jump-job="${esc(j.id)}" title="Xem trên bảng Nhiệm vụ" aria-label="Xem trên bảng Nhiệm vụ"><i class="ti ti-arrow-up-right"></i></button></div>
           </div>`).join("")}</div>` : '<p class="empty">Chưa có nhiệm vụ đang mở.</p>'}
-        </section>
+        </section>`}
         <section class="card"><h3><i class="ti ti-user-check"></i>Việc ưu tiên của Hội trưởng<button class="lnk" data-page="tasks" data-tf="open">Xem tất cả</button></h3>
           ${banTodo.length ? banTodo.map(t => `<div class="ban-task"><button class="cb" data-task="${esc(t.id)}" title="Đổi trạng thái" aria-label="Đổi trạng thái">${t.status === "doing" ? '<i class="ti ti-dots" style="color:#b86a00"></i>' : ""}</button><span class="bt-t">${esc(t.title)}</span><span class="bt-g">${esc(t.group)}</span></div>`).join("") : '<p class="empty"><i class="ti ti-circle-check"></i>Hội trưởng đã hoàn thành các việc hiện có.</p>'}
         </section>
@@ -1238,9 +1427,11 @@ const DASH = {
     const goals = [...(state.goals || [])].reverse();
     const left = iso => { const s = Math.round((new Date(iso) - Date.now()) / 1000); return s > 0 ? `còn ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "quá hạn"; };
     const form = `<section class="card goal-new"><b><i class="ti ti-target-arrow"></i> Giao việc lớn</b>
-        <input data-gd="title" placeholder="Mục tiêu, vd: Nộp 3 proposal cho job GIS tuần này" value="${esc(goalDraft.title)}" maxlength="200">
+        <input data-gd="title" placeholder="Mục tiêu, vd: ${wsNow() === "congty" ? "Xong QAQC GSM phường mới tuần này" : "Nộp 3 proposal cho job GIS tuần này"}" value="${esc(goalDraft.title)}" maxlength="200">
         <textarea data-gd="desc" rows="2" placeholder="Chi tiết, hạn, tiêu chí xong (không bắt buộc)">${esc(goalDraft.desc)}</textarea>
-        <div class="goal-act"><small>Claude chia việc con, chọn người theo sở trường và sức lực. Codex, Gemini làm xong báo «XONG», Claude duyệt, tối đa 3 lần trả lại, rồi tới anh duyệt cuối.</small>
+        <div class="goal-act"><small>${wsNow() === "congty"
+          ? "Claude trực chia việc con cho các phiên Claude trên máy (đúng dự án). Phiên làm xong tự báo về, Claude soát theo cổng xong, tối đa 3 lần trả lại, rồi tới anh duyệt cuối."
+          : "Claude chia việc con, chọn người theo sở trường và sức lực. Codex, Gemini làm xong báo «XONG», Claude duyệt, tối đa 3 lần trả lại, rồi tới anh duyệt cuối."}</small>
         <button class="b pri" data-goalnew="1"><i class="ti ti-send"></i>Giao cho Claude</button></div></section>`;
     if(!goals.length) return form + '<div class="card"><p class="empty">Chưa có việc lớn nào.</p></div>';
     return form + goals.map(g => { const subs = g.subtasks || [], done = subs.filter(x => x.status === "done").length;
@@ -1251,7 +1442,9 @@ const DASH = {
         ${g.desc ? `<p class="goal-desc">${esc(g.desc)}</p>` : ""}
         ${subs.length ? `<div class="sub-table">${subs.map(x => { const st = SUB_ST[x.status] || [x.status, "ti-point"];
           return `<div class="sub-row ${esc(x.status)}"><span class="sub-id">${esc(x.id)}</span><span class="sub-title">${esc(x.title)}${x.note ? `<small>Lần sửa ${x.returns}: ${esc(x.note)}</small>` : ""}</span>
-            <span class="sub-who"><span class="face ${esc(x.owner)}">${INIT[x.owner] || "?"}</span>${esc(NAMES[x.owner] || x.owner)}</span>
+            ${String(x.owner).startsWith("phien:")   /* Công ty: việc con giao cho một phiên Claude trên máy */
+              ? `<span class="sub-who" title="Phiên Claude «${esc(x.owner_title || "")}» · ${esc(x.owner.slice(6, 14))}"><span class="face claude">C</span>Phiên · ${esc(phClip(x.owner_title || x.owner.slice(6, 14), 32))}</span>`
+              : `<span class="sub-who"><span class="face ${esc(x.owner)}">${INIT[x.owner] || "?"}</span>${esc(NAMES[x.owner] || x.owner)}</span>`}
             <span class="sub-st"><i class="ti ${st[1]}"></i>${esc(st[0])}</span>
             <span class="sub-meta">${x.returns ? `trả lại ${x.returns}/3` : ""}${x.status === "doing" && x.lease_until ? ` <i class="ti ti-lock"></i>${left(x.lease_until)}` : ""}</span>
             <span>${x.report ? `<button class="lnk" data-md="${esc(x.report)}"><i class="ti ti-file-text"></i>Báo cáo</button>` : ""}</span></div>`; }).join("")}</div>`
@@ -1275,7 +1468,7 @@ const DASH = {
   },
   reports(){
     if(!mdFiles) return '<p class="empty"><i class="ti ti-loader-2 spin"></i>Đang đọc thư viện báo cáo…</p>';
-    return `<p class="lead2">File .md trong thư mục freelancers, file mới sửa nằm trên. Bấm vào báo cáo để đọc.<button class="lnk" data-ui="mdReload"><i class="ti ti-refresh"></i>Làm mới</button></p>
+    return `<p class="lead2">File .md trong thư mục ${wsNow() === "congty" ? "Hội quán" : "freelancers"}, file mới sửa nằm trên. Bấm vào báo cáo để đọc.<button class="lnk" data-ui="mdReload"><i class="ti ti-refresh"></i>Làm mới</button></p>
       <div class="subbar">${searchBox("reports", "Tìm báo cáo theo tên file hoặc thư mục…")}</div>
       <div id="dListWrap">${this.reportsList()}</div>`;
   },
@@ -1307,6 +1500,9 @@ function renderDash(preserveScroll){
   const body = $("#dBody"), prevScroll = preserveScroll ? body.scrollTop : null;
   $("#dName").textContent = state.guild ? state.guild.name : "Hội quán";
   document.body.classList.toggle("ws-congty", wsNow() === "congty");
+  tryOwnCrest();
+  if(!pagesNow().some(p => p[0] === dPage)) dPage = "home";
+  $("#dSub").textContent = wsNow() === "congty" ? "GIS Công ty" : "GIS Freelance Guild";
   document.title = (wsNow() === "congty" ? "Công ty · " : "") + "Hỏa Long · Bảng điều khiển Hội quán";
   const count = {coord: (state.goals || []).filter(g => g.status === "review" || g.status === "escalated").length, jobs: state.jobs.filter(jobOpen).length, tasks: state.tasks.filter(t => t.status !== "done").length, decisions: state.decisions.filter(d => !d.choice).length,
                  aitasks: aiTasks().filter(t => t.st === "wait" || t.st === "doing").length};
@@ -1317,10 +1513,13 @@ function renderDash(preserveScroll){
         : `<button type="button" class="wsbtn" data-ws="${k}" title="Mở bảng nhóm ${n} (dữ liệu, bàn tròn, thư mục riêng)"><i class="ti ${ic}"></i>${n}</button>`).join("")}
     </div></div>
     <div class="dnav-list">` +
-    PAGES.map(([k, n, ic], i) => `<button class="dnavb ${k === dPage ? "on" : ""}" data-page="${k}" aria-label="${n} (phím ${(i + 1) % 10})" ${k === dPage ? 'aria-current="page"' : ""} title="${n} (${(i + 1) % 10})"><i class="ti ${ic}"></i><span>${n}</span>${count[k] ? `<em class="${k === "decisions" ? "red" : ""}">${count[k]}</em>` : ""}<small class="dkey">${(i + 1) % 10}</small></button>`).join("") +
+    pagesNow().map(([k, n, ic], i) => `<button class="dnavb ${k === dPage ? "on" : ""}" data-page="${k}" aria-label="${n} (phím ${(i + 1) % 10})" ${k === dPage ? 'aria-current="page"' : ""} title="${n} (${(i + 1) % 10})"><i class="ti ${ic}"></i><span>${n}</span>${count[k] ? `<em class="${k === "decisions" ? "red" : ""}">${count[k]}</em>` : ""}<small class="dkey">${(i + 1) % 10}</small></button>`).join("") +
     `</div>`;
   $("#dTitle").textContent = PAGES.find(p => p[0] === dPage)[1];
+  const phFocus = document.activeElement?.id === "phMsg" ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   keepDrafts(() => { body.innerHTML = DASH[dPage](); });
+  const phSel = $("#phTarget"); if(phSel) fillPhTarget(phSel);
+  if(phFocus){ const ta = $("#phMsg"); if(ta){ ta.focus(); ta.setSelectionRange(...phFocus); } }
   if(flashId){
     const el = $(`#dBody [data-row="${CSS.escape(flashId)}"]`); flashId = null;
     if(el){ el.scrollIntoView({block:"center"}); el.classList.add("flash"); }
@@ -1335,7 +1534,7 @@ function setView(v){
   syncUsageHost();
   if(v === "dash" && scenic) setScenic(false);
   if(v !== "dash") ensureWorld();
-  world?.setPaused(v === "dash");
+  world?.setPaused(v === "dash" || gfxOff());
   toggleThemeMenu(false);
   if(state){ lastJson = ""; lastDashKey = ""; lastChatKey = ""; apply(state); }
   fitUsage(); renderFab();
@@ -1348,6 +1547,7 @@ function goPage(p, filter){
   if(flashId){ if(p in dSearchQ) dSearchQ[p] = ""; if(p === "tasks") dF.mine = false; }   // nhảy tới mục: bỏ từ khoá và "Chỉ việc của tôi" để mục không bị ẩn
   if(p === "reports" && !mdFiles) loadMdFiles();
   if(p === "checkup") loadCheckup();
+  if(p === "phien"){ phKey = ""; loadPhien(); }
   if(p === "activity") loadActivity();
   if(view !== "dash") setView("dash"); else renderDash();
   if(!keepPos) $("#dBody").scrollTop = 0;
@@ -1442,7 +1642,7 @@ function openPalette(){
 }
 function closePalette(){ $("#palette").classList.add("hide"); pal = null; }
 function palItems(){
-  const out = PAGES.map(([k, n, ic], i) => ({ic, label: "Đi tới: " + n, hint: String(i + 1), run: () => { homeReturn = null; goPage(k); }}));
+  const out = pagesNow().map(([k, n, ic], i) => ({ic, label: "Đi tới: " + n, hint: String(i + 1), run: () => { homeReturn = null; goPage(k); }}));
   out.push({ic:"ti-messages", label:"Mở bàn tròn", hint:"C", run: () => { setCh("roundtable"); setPanel("right", true, {focusInput: true}); }});
   ["claude", "codex", "gemini"].forEach(a => out.push({ic:"ti-lock", label:"Chat riêng với " + NAMES[a], sub:"Thành viên khác không thấy", run: () => { setCh(a); setPanel("right", true, {focusInput: true}); }}));
   out.push({ic: uiTheme === "dark" ? "ti-sun" : "ti-moon", label: uiTheme === "dark" ? "Đổi giao diện Sáng" : "Đổi giao diện Tối", run: () => ui("uiTheme")});

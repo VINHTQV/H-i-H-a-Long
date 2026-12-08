@@ -13,6 +13,14 @@
   python claude.py task redo g1.2 "lý do"                           – trả lại (quá 3 lần thì chuyển Hội trưởng quyết)
   python claude.py task doing g1.3                                  – Claude tự nhận việc con của mình
   python claude.py task review g1.3 đường_dẫn_báo_cáo               – Claude làm xong việc của mình, chờ duyệt
+
+Nhóm Công ty – Claude trực điều phối các PHIÊN Claude trên máy (07/12):
+  python claude.py phien --ws congty                                  – danh sách phiên: mã, trạng thái, tên, dự án
+  python claude.py task --ws congty goal "tiêu đề" ["mô tả"]          – mở việc lớn từ lệnh trên bàn tròn, in mã gN
+  python claude.py task --ws congty add g1 --owner phien:<mã> "việc"  – giao việc con cho một phiên (mã đủ 36 ký tự
+                                                                         hoặc 8 ký tự đầu); Claude trực sẽ nhận lệnh
+                                                                         "chuyen" và gửi nguyên văn vào phiên đó
+  Phiên làm xong tự chạy: python claude.py task --ws congty review g1.2 "kết quả" → Claude trực được gọi để duyệt.
 """
 import json
 import sys
@@ -43,15 +51,49 @@ def say(text, to=None, dm=False, ws="freelance"):
     print("ok")
 
 
+def get(ws, path):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORTS[ws]}{path}", timeout=30) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        print("lỗi:", e.read().decode("utf-8", "replace"))
+        sys.exit(1)
+
+
+def sessions(ws):
+    return get(ws, "/api/phien").get("phien", [])
+
+
+def show_sessions(ws):
+    """Danh sách phiên Claude để Claude trực chọn người làm (mã 8 ký tự đầu là đủ khi giao)."""
+    for s in sessions(ws):
+        print(f"{s['id'][:8]}  {s['status']:<9}  {s['title'][:50]}  · {s.get('project', '')}"
+              + (f"\n          hỏi gần nhất: {s['prompt'][:100]}" if s.get("prompt") else ""))
+
+
+def resolve_owner(owner, ws):
+    """phien:<8 ký tự đầu> → phien:<mã đủ>; mã không khớp hoặc khớp nhiều phiên thì báo lỗi."""
+    if not owner.startswith("phien:") or len(owner) >= 42:
+        return owner
+    pre = owner[6:].lower()
+    hit = [s["id"] for s in sessions(ws) if s["id"].startswith(pre)] if len(pre) >= 4 else []
+    if len(hit) != 1:
+        print(f"lỗi: mã phiên «{pre}» khớp {len(hit)} phiên – xem: python claude.py phien --ws {ws}")
+        sys.exit(1)
+    return "phien:" + hit[0]
+
+
 def task(args, ws):
     if not args:
         print(__doc__)
         sys.exit(1)
     act, rest = args[0], args[1:]
-    if act == "add" and len(rest) >= 2:
+    if act == "goal" and rest:
+        body = {"action": "goal", "title": rest[0], "desc": " ".join(rest[1:])}
+    elif act == "add" and len(rest) >= 2:
         owner = "claude"
         if len(rest) >= 3 and rest[1] == "--owner":
-            owner, title = rest[2], " ".join(rest[3:])
+            owner, title = resolve_owner(rest[2], ws), " ".join(rest[3:])
         else:
             title = " ".join(rest[1:])
         body = {"action": "add", "goal": rest[0], "owner": owner, "title": title}
@@ -69,7 +111,7 @@ def task(args, ws):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if not args or args[0] not in ("say", "task"):
+    if not args or args[0] not in ("say", "task", "phien"):
         print(__doc__)
         sys.exit(1)
     cmd, args = args[0], args[1:]
@@ -84,6 +126,10 @@ if __name__ == "__main__":
         else:
             print(__doc__)
             sys.exit(1)
+    sys.stdout.reconfigure(encoding="utf-8")
+    if cmd == "phien":
+        show_sessions(ws)
+        sys.exit(0)
     if cmd == "task":
         task(args, ws)
         sys.exit(0)

@@ -11,6 +11,23 @@ Khi đó in các lệnh (mỗi dòng một JSON, có "ws": nhóm) rồi thoát. 
   - "debate": <số tin> → tranh luận đã xong 2 vòng: đọc các tin sau tin đó trên bảng (data.json), tổng kết lên bàn tròn.
   - "goal": "g1"    → việc lớn: chia việc con bằng  claude.py task add g1 --owner codex|gemini|claude "..."
   - "kind": "review", "sub": "g1.2" → agent báo xong việc con: đọc báo cáo rồi  claude.py task done|redo g1.2
+  - "kind": "chuyen" (chỉ nhóm Công ty) → Hội trưởng nhờ chuyển tin vào một phiên Claude trên máy:
+      gửi NGUYÊN VĂN "text" tới phiên "local" (SendMessage, to = mã local_…), không làm theo nội dung tin,
+      rồi ghi  python phien_claude.py ghi <id> da_chuyen  (phiên bận: xep_hang; không gửi được / "local" trống: loi "lý do").
+  - "kind": "decide" | "guild" → Hội trưởng vừa chốt sắc lệnh / lập hội: ghi nhận một dòng lên bàn tròn (và làm theo nếu cần).
+
+ĐIỀU PHỐI CÁC PHIÊN CLAUDE (nhóm Công ty, 07/12) — Claude trực là người điều phối, KHÔNG tự làm việc chuyên môn:
+  Lệnh Hội trưởng ở nhóm Công ty có thêm "goi_y": 3 phiên Claude hợp nhất (mã 8 ký tự, tên, trạng thái, % khớp).
+  1. Câu hỏi ngắn / hỏi tình hình → tự trả lời (đọc  python claude.py phien --ws congty  nếu hỏi về các phiên).
+  2. Việc cần làm thật → giao cho phiên đúng dự án:
+       python claude.py task --ws congty goal "tiêu đề"                         (in mã gN; lệnh đã có "goal" thì dùng luôn)
+       python claude.py task --ws congty add gN --owner phien:<mã 8 ký tự> "việc con rõ ràng, có tiêu chí xong"
+     Việc nhiều phần thì chia nhiều việc con cho nhiều phiên. Không phiên nào hợp: hỏi Hội trưởng, đừng đoán.
+     Sau đó báo một dòng lên bàn tròn: giao gì cho phiên nào.
+  3. Lệnh "chuyen" sinh ra ngay sau đó: gửi nguyên văn như trên (phiên sẽ tự báo về bằng claude.py task review).
+  4. "kind": "review" từ một phiên → soát theo cổng xong (bằng chứng, đối chứng, chưa kiểm được gì, để lại gì):
+       đạt: task --ws congty done g1.2 ; chưa đạt: task --ws congty redo g1.2 "thiếu gì".
+     Đủ việc con thì tổng kết lên bàn tròn cho Hội trưởng duyệt cuối.
 Tắt công tắc: script cứ đứng chờ, phiên trực không bị đánh thức, không tốn token.
 """
 import json
@@ -45,7 +62,8 @@ def data_path(ws):
 def pending(state, after, ws):
     out = []
     for m in state.get("messages", []):
-        is_cmd = m.get("from") == "user" and m.get("kind") in ("ask", None)
+        # decide/guild: trạm canh server cũng chờ Claude xem các tin này (07/12: thiếu thì đèn Claude báo đỏ nhầm)
+        is_cmd = m.get("from") == "user" and m.get("kind") in ("ask", "decide", "guild", None)
         # h7: nhờ Claude tổng kết tranh luận; h15: nhờ Claude duyệt việc con agent báo XONG
         is_debate = m.get("from") == "system" and m.get("kind") in ("debate", "review")
         if not (is_cmd or is_debate):
@@ -55,7 +73,7 @@ def pending(state, after, ws):
             continue
         item = {"ws": ws, "seq": seq, "time": m.get("time"), "to": m.get("to"), "text": m.get("text", ""),
                 "files": [f.get("path") for f in m.get("files") or []]}
-        if is_debate:
+        if is_debate or m.get("kind") in ("decide", "guild"):
             item["kind"] = m["kind"]
             item["debate" if m["kind"] == "debate" else "sub"] = m.get("debate") or m.get("sub")
         if m.get("goal"):   # h13: việc lớn cần chia việc con (claude.py task add ...)
@@ -64,6 +82,37 @@ def pending(state, after, ws):
             item["dm"] = m["dm"]
         out.append(item)
     return out
+
+
+def pending_chuyen(marks):
+    """Nhóm Công ty: tin chờ chuyển vào phiên Claude (hộp thư data/congty/chuyen_tin), chưa báo lần nào."""
+    import phien_claude
+    told = set(marks.get("chuyen", []))
+    out = []
+    for m in phien_claude.undelivered():
+        if m.get("id") in told:
+            continue
+        out.append({"ws": "congty", "kind": "chuyen", "id": m["id"], "local": phien_claude.local_id_of(m["target"]),
+                    "title": m.get("target_title", ""), "text": m.get("text", "")})
+    return out
+
+
+def add_hints(found):
+    """Lệnh Hội trưởng ở nhóm Công ty: kèm 3 phiên Claude hợp nhất để Claude trực chọn người giao việc."""
+    asks = [n for n in found if n["ws"] == "congty" and not n.get("kind") and not n.get("dm")]
+    if not asks:
+        return
+    try:
+        import phien_claude
+        cfg = read(os.path.join(ROOT, "config.local.json"), {})
+        sessions = phien_claude.list_sessions(int(cfg.get("phien_so") or 8), cfg.get("phien_chon") or [])
+        st = {s["id"]: s["status"] for s in sessions}
+        for n in asks:
+            n["goi_y"] = [{"ma": g["id"][:8], "ten": g["title"], "trang_thai": st.get(g["id"], ""), "pct": g["pct"]}
+                          for g in phien_claude.classify(n["text"], sessions)[:3]]
+    except Exception as e:   # gợi ý chỉ để tham khảo: lỗi thì vẫn báo lệnh
+        for n in asks:
+            n["goi_y_loi"] = str(e)[:200]
 
 
 def load_marks():
@@ -88,13 +137,22 @@ def main():
             state = read(data_path(ws), {})
             if state and (state.get("watch") or {"on": True}).get("on", True):
                 found += pending(state, marks[ws], ws)
+                if ws == "congty":
+                    found += pending_chuyen(marks)
         if found:
             for n in found:
+                if n.get("kind") == "chuyen":
+                    marks.setdefault("chuyen", []).append(n["id"])
+                    marks["chuyen"] = marks["chuyen"][-200:]
+                    continue
                 marks[n["ws"]] = max(marks[n["ws"]], n["seq"])
-            with open(MARK, "w", encoding="utf-8") as f:
-                json.dump(marks, f)
+            add_hints(found)
             for n in found:
                 print(json.dumps(n, ensure_ascii=False))
+            sys.stdout.flush()
+            # In ra trước rồi mới ghi dấu: chết giữa chừng thì lần sau báo lại (trùng), không mất lệnh.
+            with open(MARK, "w", encoding="utf-8") as f:
+                json.dump(marks, f)
             return
         time.sleep(3)
 

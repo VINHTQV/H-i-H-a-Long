@@ -266,6 +266,8 @@ export function buildWorld(ctx){
 
   /* ---- Tải mô hình CC0 .glb thật qua GLTFLoader (có fallback nếu offline/CORS) ---- */
   const gltfLoader = new GLTFLoader();
+  const codeAsync = [];   // g3.2: vật code tải muộn (quầy chợ, xe đẩy) – ẩn khi dùng cảnh bake
+  const live = {glbOn: false};   // trạng thái đổi theo thời gian, dùng chung giữa các phần dựng cảnh bên dưới
   const HF_FTK = "https://huggingface.co/datasets/XXIautomate/realm-cc0-library/resolve/main/fantasy-town-kit/";
   function loadGLB(url, onOk){
     gltfLoader.load(url, gltf => {
@@ -283,7 +285,7 @@ export function buildWorld(ctx){
   for(const [sx, sz, sry, file] of [[14.5, -1, -0.4, "stall-red.glb"], [-15.5, 12, 0.6, "cart-high.glb"]]){
     loadGLB(HF_FTK + file, gltf => {
       const m = gltf.scene; m.position.set(sx, 0.72, sz); m.rotation.y = sry; m.scale.setScalar(2.4);
-      scene.add(m);
+      scene.add(m); codeAsync.push(m); m.visible = !live.glbOn;   // g3.2: ẩn khi đang dùng cảnh bake
     });
   }
 
@@ -826,6 +828,19 @@ export function buildWorld(ctx){
 
   const dragons = DRAGONS_SPEC.map(buildElementDragon);
   const dragonsMap = Object.fromEntries(dragons.map(d => [d.cfg.id, d]));
+  return worldDragonToggle({B, H, NAMES, P, W, airship, astroRing1, astroRing2, astrolabe, banner, bannerMat, beaconArm, birds, bloomPass, board, boats, camera, clickables, codeAsync, col, composer, controls, ctx, dragonRoarLight, dragons, dragonsMap, esc, fallTex, flag, flagMat, gableGeo, goldMat, grassUniforms, guild, hash, hemi, host, hoverTip, ibase, ikind, labelR, lacrima, lacrimaMat, lanterns, live, mainIsland, mainIslandHeight, mixers, papers, prop, rank, renderer, roarLightPos, sBoard, sPapers, scene, seasonalLeaves, sideFlags, sign, signMat, sky, skyIslEast, skyIslWest, spray, starMat, sun, sunVec, tagRoot, toast, toggleTo, waitingSet, water, windmillBlades, windowMats, woodMat});
+}
+
+// Nút Rồng + dựng nhân vật (person)
+function worldDragonToggle(K){
+  const {B, P, dragonRoarLight, dragons, gableGeo, live, scene, tagRoot} = K;
+  // Nút "Rồng" trên thanh công cụ (07/12): ẩn cả 5 rồng và ánh lửa; ẩn thì không bấm trúng, không tính chuyển động.
+  live.dragonsOn = true;
+  function setDragons(v){
+    live.dragonsOn = !!v;
+    for(const d of dragons) d.root.visible = live.dragonsOn;
+    if(!live.dragonsOn) dragonRoarLight.intensity = 0;
+  }
 
   /* ---- 4 Nhân vật & Vòng tròn Ma thuật ---- */
   const magicTex = magicCircleTexture();
@@ -875,10 +890,16 @@ export function buildWorld(ctx){
     const div = document.createElement("div"); div.className = "lbl char"; div.dataset.action = key === "user" ? "decrees" : "member:" + key;
     div.innerHTML = `<span class="bubble" style="display:none">…</span><span class="tag">${cfg.label}</span>`;
     const lo = new CSS2DObject(div); lo.position.set(0, 5.4, 0); g.add(lo); g.userData.div = div;
+    g.userData.name = cfg.label;   // nhóm Công ty: nhãn chỉ hiện khi đang làm (xem vòng vẽ)
     chars[key] = g;
     return g;
   }
+  return worldCrew({...K, chars, person, setDragons});
+}
 
+// 4 nhân vật chính, nhân vật phiên Claude (nhóm Công ty)
+function worldCrew(K){
+  const {B, P, chars, clickables, ctx, goldMat, mainIslandHeight, person, scene} = K;
   person("user", {
     label:"Hội trưởng Vinh", shirt:"#1d2b53", pants:"#241c15", hair:"#261912", cape:"#d7263d", magic:"#f5b83d", eye:"#1b2336", home:[0, 6], baseY:0.72, wander:0,
     hat: hd => { P(hd, new THREE.CylinderGeometry(.55, .62, .35, 10), 0, 1.56, 0, "#f5c447", {mat:goldMat}); for(let i = 0; i < 5; i++){ const a = (i/5)*Math.PI*2; P(hd, new THREE.ConeGeometry(.14, .45, 5), Math.cos(a)*.46, 1.85, Math.sin(a)*.46, "#f5c447", {mat:goldMat}); } },
@@ -899,13 +920,51 @@ export function buildWorld(ctx){
     prop: g => { const grp = new THREE.Group(); grp.position.set(0, 3.3, 0); g.add(grp); for(const s of [-1, 1]) P(grp, new THREE.OctahedronGeometry(.32, 0), s*1.35, 0, .2, "#ffe575", {extra:{emissive:0xffb82e, emissiveIntensity:2.5}}); return grp; },
   });
 
-  /* ---- Nhãn 2D ---- */
-  function label(parent, title, sub, x, y, z, action){
-    const div = document.createElement("div"); div.className = "lbl";
-    if(action) div.dataset.action = action; else div.style.pointerEvents = "none";
-    div.innerHTML = `<span class="tag">${esc(title)}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ""}`;
-    const o = new CSS2DObject(div); o.position.set(x, y, z); parent.add(o); return div;
+  /* ---- Nhóm Công ty: mỗi phiên Claude trên máy là một nhân vật Claude nhỏ quanh quảng trường ---- */
+  const SESS_COLS = ["#e36d3d", "#d9822b", "#c2563a", "#e0a03d", "#b8442c", "#f08a5d", "#cf6f2e", "#a94a2a"];
+  const SESS_ST = {dang_lam:"⚙ đang làm", cho_duyet:"⏳ chờ Hội trưởng", xong:"✓ vừa xong", loi:"⚠ lỗi", ranh:""};
+  const sessChars = {};
+  function syncSessions(list){
+    const keep = new Set(list.map(s => s.id));
+    for(const [id, g] of Object.entries(sessChars)) if(!keep.has(id)){
+      scene.remove(g); delete chars["s:" + id]; delete sessChars[id];
+      const i = clickables.indexOf(g); if(i >= 0) clickables.splice(i, 1);
+    }
+    list.forEach((s, i) => {
+      const n = list.length, a = Math.PI * (0.15 + 0.7 * (n > 1 ? i / (n - 1) : 0.5));   // vòng cung phía trước quảng trường
+      const x = Math.cos(a) * 11.5, z = 7 + Math.sin(a) * 9.5;
+      let g = sessChars[s.id];
+      if(!g){
+        let h = 0; for(const ch of s.id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+        const col = SESS_COLS[h % SESS_COLS.length];
+        g = person("s:" + s.id, {label:"Claude", shirt:col, pants:"#5c371e", hair:"#6e4124", magic:"#ff8a3d", eye:"#5a2d14",
+          home:[x, z], baseY:Math.max(0.7, mainIslandHeight(x, z)), wander:1.5,
+          hat: hd => P(hd, new THREE.ConeGeometry(.7, 1.4, 10), 0, 1.9, -.1, col, {rx:-.2})});
+        g.scale.setScalar(.72);
+        g.userData.action = "sess:" + s.id;   // bấm: mở trang Phiên Claude, chọn sẵn phiên này
+        g.userData.div.dataset.action = "sess:" + s.id;
+        sessChars[s.id] = g;
+      } else { g.userData.home = [x, z]; }
+      g.userData.sessBusy = s.status === "dang_lam";
+      g.userData.name = (s.title || "Claude").slice(0, 24);
+      g.userData.lblBusy = null;   // vòng vẽ viết lại nhãn
+      const st = SESS_ST[s.status] || "";
+      g.userData.div.querySelector(".tag").textContent = g.userData.name + (st ? " · " + st : "");
+    });
   }
+  // Công ty: bớt chữ, chỉ ai đang làm mới có nhãn trên đầu (vòng vẽ gọi mỗi khung).
+  function syncBusyLabel(u, busy){
+    if(ctx.state?.khong_gian !== "congty" || u.lblBusy === busy) return;
+    u.lblBusy = busy;
+    u.div.classList.toggle("idle", !busy);
+    u.div.querySelector(".tag").textContent = busy ? `${u.name} · ⚙ đang làm` : u.name;
+  }
+  return worldPointer({...K, syncBusyLabel, syncSessions});
+}
+
+// Chuột: rê/bấm vật, hành động, bay camera
+function worldPointer(K){
+  const {NAMES, camera, clickables, controls, ctx, dragonsMap, esc, hoverTip, labelR, live, rank, renderer, toast, toggleTo} = K;
   labelR.domElement.addEventListener("click", e => { const a = e.target.closest("[data-action]"); if(a) doAction(a.dataset.action); });
   labelR.domElement.style.pointerEvents = "none";
 
@@ -952,8 +1011,10 @@ export function buildWorld(ctx){
     const rc = renderer.domElement.getBoundingClientRect();
     mouse.set((e.clientX - rc.left) / rc.width * 2 - 1, -((e.clientY - rc.top) / rc.height) * 2 + 1);
     ray.setFromCamera(mouse, camera);
-    const hits = ray.intersectObjects(clickables, true);
-    for(const h of hits){ let o = h.object; while(o && !o.userData.action) o = o.parent; if(o) return {action: o.userData.action, obj: o}; }
+    // Raycaster không bỏ qua vật ẩn → lọc theo cả chuỗi cha (g3.2: cảnh code/cảnh bake thay nhau ẩn).
+    const shown = o => { for(; o; o = o.parent) if(!o.visible) return false; return true; };
+    const hits = ray.intersectObjects(clickables.filter(shown), true);
+    for(const h of hits){ if(!shown(h.object)) continue; let o = h.object; while(o && !o.userData.action) o = o.parent; if(o) return {action: o.userData.action, obj: o}; }
     return null;
   }
   function doAction(a){
@@ -963,6 +1024,7 @@ export function buildWorld(ctx){
       return;
     }
     if(a.startsWith("job:")){ hoverTip.style.display = "none"; ctx.openJob?.(a.slice(4)); return; }
+    if(a.startsWith("sess:")){ ctx.pickSession?.(a.slice(5)); return; }
     if(a.startsWith("member:")){ toggleTo(a.slice(7)); toast((ctx.toSel.includes(a.slice(7)) ? "Đã gọi " : "Đã bỏ ") + NAMES[a.slice(7)] + " khỏi bàn tròn"); return; }
     if(a === "questsS") fly("guild"); else if(a === "quests") fly("board");
     ctx.openTab(a);
@@ -970,20 +1032,26 @@ export function buildWorld(ctx){
 
   /* ---- Bay camera ---- */
   const VIEWS = {all:[[74,48,92],[0,7,-4]], guild:[[22,23,36],[0,16,-11]], board:[[-4.5,6.8,14.5],[-10.5,4.8,6]]};
-  let flight = null;
+  live.flight = null;
   function fly(name){
     const v = VIEWS[name]; if(!v) return;
-    flight = {t:0, p0:camera.position.clone(), t0:controls.target.clone(), p1:new THREE.Vector3(...v[0]), t1:new THREE.Vector3(...v[1])};
+    live.flight = {t:0, p0:camera.position.clone(), t0:controls.target.clone(), p1:new THREE.Vector3(...v[0]), t1:new THREE.Vector3(...v[1])};
   }
+  return worldSync({...K, fly});
+}
 
+// Đồng bộ dữ liệu bảng → cờ, biển hiệu, tờ nhiệm vụ, nhân vật
+function worldSync(K){
+  const {P, bannerMat, chars, clickables, ctx, flagMat, hash, lacrimaMat, live, papers, rank, sPapers, signMat, tagRoot, waitingSet} = K;
   /* ---- Đồng bộ dữ liệu & dựng 16 tờ nhiệm vụ 3D riêng biệt ---- */
-  let guildColor = null, guildName = null, paperKey = "", hasPendingDecree = false;
+  let guildColor = null, paperKey = "";
+  Object.assign(live, {guildName: null, hasPendingDecree: false});
   function makeQuestCardMesh(j, x, y, w, h, zOffset){
     const grp = new THREE.Group();
     grp.position.set(x, y, zOffset);
     grp.rotation.z = (hash(x * 13, y * 17) - .5) * .12;
     grp.userData.baseZ = zOffset;
-    grp.add(new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshStandardMaterial({map:questPaperTexture(j), roughness:0.82})));
+    grp.add(new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshStandardMaterial({map:questPaperTexture(j, rank), roughness:0.82})));
     const sealCol = rank(j) === "S" ? "#d7263d" : rank(j) === "A" ? "#7b4fd6" : "#2563c9";
     P(grp, new THREE.CylinderGeometry(.11, .11, .08, 10), 0, h/2 - .12, .05, sealCol, {rx:Math.PI/2, cast:false});
     tagRoot(grp, "job:" + j.id, j);
@@ -993,10 +1061,10 @@ export function buildWorld(ctx){
   function sync(s){
     const c = s.guild?.color || "#d7263d", n = s.guild?.name || "";
     if(c !== guildColor){ guildColor = c; bannerMat.map = bannerTexture(c); flagMat.map = flagTexture(c); bannerMat.needsUpdate = flagMat.needsUpdate = true; }
-    if(n !== guildName){ guildName = n; signMat.map = signTexture(n ? "Hội quán " + n : "Hội quán"); signMat.needsUpdate = true; }
-    hasPendingDecree = (s.decisions || []).some(d => !d.choice);
-    lacrimaMat.color.setHex(hasPendingDecree ? 0xff4d63 : 0x4be37a);
-    lacrimaMat.emissive.setHex(hasPendingDecree ? 0xff2e4c : 0x2fb859);
+    if(n !== live.guildName){ live.guildName = n; signMat.map = signTexture(n ? "Hội quán " + n : "Hội quán"); signMat.needsUpdate = true; }
+    live.hasPendingDecree = (s.decisions || []).some(d => !d.choice);
+    lacrimaMat.color.setHex(live.hasPendingDecree ? 0xff4d63 : 0x4be37a);
+    lacrimaMat.emissive.setHex(live.hasPendingDecree ? 0xff2e4c : 0x2fb859);
 
     const key = s.jobs.map(j => `${j.id}:${j.status}`).join("|");
     if(key !== paperKey){
@@ -1015,11 +1083,17 @@ export function buildWorld(ctx){
       });
     }
     syncSelection(); syncTyping();
+    live.applyMode();   // g3.2: ctx.glb3d chỉ biết sau khi có state (nhóm Công ty)
   }
   function syncSelection(){ for(const [k, g] of Object.entries(chars)) if(k !== "user") g.userData.div.classList.toggle("sel", ctx.toSel.includes(k)); }
-  let typingNow = new Set();
-  function syncTyping(){ typingNow = ctx.state ? waitingSet() : new Set(); for(const [k, g] of Object.entries(chars)) g.userData.div.querySelector(".bubble").style.display = typingNow.has(k) ? "" : "none"; }
+  live.typingNow = new Set();
+  function syncTyping(){ live.typingNow = ctx.state ? waitingSet() : new Set(); for(const [k, g] of Object.entries(chars)) g.userData.div.querySelector(".bubble").style.display = live.typingNow.has(k) ? "" : "none"; }
+  return worldLanterns({...K, sync, syncSelection});
+}
 
+// Đèn lồng + bảng màu 7 bản đồ
+function worldLanterns(K){
+  const {B, lanterns, live, scene, woodMat} = K;
   /* ---- Đèn lồng & Bảng màu 7 bản đồ ---- */
   const lampLights = [];
   [[-15, 0], [15, 0], [-14, 18], [14, 18], [-4, 30], [4, 30]].forEach(([x, z], i) => {
@@ -1042,12 +1116,17 @@ export function buildWorld(ctx){
     blossom:{elev:24, azim:152, turb:3.5, rayleigh:1.8, mie:.008, mieG:.8,  exp:1.02, fog:0xfce2ef, hemi:[0xffeef6,0x6d8e52,0.95], sun:[0xfff0e6,2.6], water:0x167892, sunWater:0xffdfea, pink:true},
     dusk:   {elev:1.2,azim:230, turb:7.0, rayleigh:3.6, mie:.01,  mieG:.84, exp:0.9,  fog:0x6e5f8c, hemi:[0xa996d4,0x2e263b,0.68], sun:[0xffa77a,1.8], water:0x1a2847, sunWater:0xffb088, glow:1.4, stars:0.45},
   };
-  let curTheme = "anime";
+  live.curTheme = "anime";
   const PINK = ["#ffb7d5","#ff9ec7","#ffc9e0","#f7a8c8","#ffd6e8","#ff8fbf"];
+  return worldThemes({...K, PINK, THEMES, lampLights, lanternGlow});
+}
 
+// Đổi bản đồ (setTheme) + hạt tuyết/hoa/đom đóm
+function worldThemes(K){
+  const {PINK, THEMES, col, grassUniforms, hemi, ibase, ikind, lampLights, lanternGlow, lanterns, live, mainIsland, renderer, scene, seasonalLeaves, sky, starMat, sun, sunVec, water, windowMats} = K;
   function setTheme(name){
-    curTheme = THEMES[name] ? name : "anime";
-    const T = THEMES[curTheme];
+    live.curTheme = THEMES[name] ? name : "anime";
+    const T = THEMES[live.curTheme];
     const u = sky.material.uniforms;
     u.turbidity.value = T.turb; u.rayleigh.value = T.rayleigh; u.mieCoefficient.value = T.mie; u.mieDirectionalG.value = T.mieG;
     const phi = THREE.MathUtils.degToRad(90 - T.elev), theta = THREE.MathUtils.degToRad(T.azim);
@@ -1083,6 +1162,7 @@ export function buildWorld(ctx){
     lanterns.forEach(l => { const orig = l.userData.origMat ||= l.material; l.material = glow ? lanternGlow : orig; });
 
     snow.visible = !!T.snow; petals.visible = !!T.pink; flies.visible = !!T.fireflies;
+    live.applyMode();   // g3.2: night/dusk + mức Phim → cảnh bake
   }
 
   /* ---- Hạt ---- */
@@ -1099,6 +1179,12 @@ export function buildWorld(ctx){
   const snow = particles(2200, 0xffffff, .75, [-110, 110, -2, 86, -110, 90]);
   const petals = particles(850, 0xffa6cf, .9, [-90, 90, -2, 65, -90, 75]);
   const flies = particles(260, 0xfff27a, 1.1, [-55, 55, 0, 24, -45, 45], true);
+  return worldFx({...K, flies, particles, petals, setTheme, snow});
+}
+
+// Bụi, hạt rơi, xoay tự động, chụp ảnh, bay camera mỗi khung
+function worldFx(K){
+  const {camera, composer, controls, flies, live, particles, petals, renderer, snow} = K;
   const dust = particles(150, 0xffe49e, .85, [-55, 55, 1, 36, -45, 40], true); dust.visible = true;
 
   function fall(p, speed, sway, t, dt){
@@ -1126,7 +1212,194 @@ export function buildWorld(ctx){
   }
   function setAutoRotate(v){ controls.autoRotate = v; controls.autoRotateSpeed = .55; }
   function snapshot(){ composer.render(); return renderer.domElement.toDataURL("image/png"); }
+  function stepFlight(dt){   // bay camera tới góc đã chọn bằng fly(), gọi mỗi khung
+    const f = live.flight; if(!f) return;
+    f.t = Math.min(1, f.t + dt / 1.35);
+    const k = 1 - Math.pow(1 - f.t, 3);
+    camera.position.lerpVectors(f.p0, f.p1, k);
+    controls.target.lerpVectors(f.t0, f.t1, k);
+    if(f.t >= 1) live.flight = null;
+  }
+  return worldGlbSetup({...K, animFx, dust, setAutoRotate, snapshot, stepFlight});
+}
 
+// g3.2 · cảnh bake Blender: chuẩn bị vật thay thế, shader nghịch ACES
+function worldGlbSetup(K){
+  const {airship, astrolabe, banner, board, chars, dragons, dust, flag, flies, guild, live, papers, petals, renderer, sBoard, sPapers, scene, sideFlags, sign, sky, snow, starMat, water} = K;
+  /* ---- g3.2 · CẢNH BAKE BLENDER (GLB) — chỉ nhóm Công ty, mức "Phim", theme night/dusk ----
+     Phần tĩnh lấy từ blender/ket_qua/hoiquan_tinh.glb (ánh sáng Cycles đã bake vào texture).
+     Phần động/bấm được vẫn là vật code: tờ nhiệm vụ, thiên cầu + ngọc sắc lệnh, cờ, băng rôn, biển hiệu,
+     nhân vật (cả phiên Claude), nhãn, rồng, khinh khí cầu, chim, nước, trời, hạt. Không có GLB → giữ cảnh code. */
+  const GLB_THEMES = new Set(["night", "dusk"]);
+  const GLB_BO = /^DONG_(vong_thien_cau|ngoc_sac_lenh|co_ben|co_chinh|bang_ron|bien_hieu)/;   // trùng vật code đang đồng bộ dữ liệu
+  const DRACO_DIR = "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/";
+  Object.assign(live, {quality: "chuan", glbState: "none", glbRoot: null});   // glbState: none | loading | ok | fail
+  const glbAnim = {blades:null, q0:null, spray:null, boats:[], falls:[]};
+  const BLOOM_STD = [0.34, 0.45, 0.92], BLOOM_PHIM = [0.5, 0.62, 1.15];   // [strength, radius, threshold]
+  // Vật code bị cảnh bake thay thế: mọi thứ cấp cao nhất trừ vật động/ánh sáng/nhãn; hội quán & bảng chỉ ẩn phần tĩnh.
+  const KEEP = new Set([sky, water, airship, board, guild, snow, petals, flies, dust, ...dragons.map(d => d.root), ...Object.values(chars)]);
+  const codeStatic = scene.children.filter(o => !KEEP.has(o) && !o.isLight && !o.isCSS2DObject && o.material !== starMat);
+  const guildKeep = new Set([sBoard, astrolabe, banner, flag, ...sideFlags, sign]);
+  const codePartial = [
+    ...board.children.filter(o => o !== papers),
+    ...guild.children.filter(o => !guildKeep.has(o) && !o.isCSS2DObject),
+    ...sBoard.children.filter(o => o !== sPapers),
+  ];
+  // Texture bake đã qua tone map AgX của Blender; OutputPass lại áp ACES cho cả khung hình
+  // → phần unlit nhân nghịch đảo ACES để sau OutputPass ra đúng màu ảnh render.
+  const acesExp = {value: renderer.toneMappingExposure};
+  const INV_ACES = `
+    uniform float uAcesExp;
+    vec3 invAcesFit(vec3 y){
+      y = clamp(y, 0.0, 0.985);
+      vec3 A = 0.983729 * y - 1.0, Bq = 0.4329510 * y - 0.0245786, C = 0.238081 * y + 0.000090537;
+      return (-Bq - sqrt(Bq * Bq - 4.0 * A * C)) / (2.0 * A);
+    }
+    vec3 invAces(vec3 c){
+      const mat3 IN = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
+      const mat3 OUT = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
+      vec3 v = invAcesFit(inverse(OUT) * c);
+      return max(inverse(IN) * v, 0.0) * (0.6 / uAcesExp);
+    }`;
+  function bakeMaterial(m){
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uAcesExp = acesExp;
+      sh.fragmentShader = sh.fragmentShader
+        .replace("#include <common>", "#include <common>\n" + INV_ACES)
+        .replace("#include <opaque_fragment>", "#include <opaque_fragment>\n  gl_FragColor.rgb = invAces(gl_FragColor.rgb);");
+    };
+    m.customProgramCacheKey = () => "g32invAces";
+    m.needsUpdate = true;
+  }
+  return worldGlbLoad({...K, BLOOM_PHIM, BLOOM_STD, DRACO_DIR, GLB_BO, GLB_THEMES, acesExp, bakeMaterial, codePartial, codeStatic, glbAnim});
+}
+
+// g3.2 · nạp GLB, trời giờ xanh
+function worldGlbLoad(K){
+  const {DRACO_DIR, GLB_BO, bakeMaterial, clickables, ctx, glbAnim, live, scene} = K;
+  function setupGlb(root){
+    root.traverse(o => {
+      const n = o.name || "";
+      if(GLB_BO.test(n)){ o.visible = false; return; }
+      if(o.userData?.action && n.startsWith("TINH_")) clickables.push(o);   // decrees / quests / questsS / tasks như cảnh cũ
+      if(n.startsWith("DONG_canh_coi_xay") && !n.endsWith("_truc")){ glbAnim.blades = o; glbAnim.q0 = o.quaternion.clone(); }
+      else if(n.startsWith("DONG_voi_phun")) glbAnim.spray = o;
+      else if(/^DONG_thuyen_\d/.test(n) && !/^DONG_thuyen/.test(o.parent?.name || "")) glbAnim.boats.push({o, y0:o.position.y, ph:+n.match(/\d/)[0] * 2.1});
+      if(!o.isMesh) return;
+      const ms = Array.isArray(o.material) ? o.material : [o.material];
+      ms.forEach(m => {
+        if(m.isMeshBasicMaterial) bakeMaterial(m);
+        if(n.startsWith("DONG_thac") && m.map){ m.map.wrapS = m.map.wrapT = THREE.RepeatWrapping; glbAnim.falls.push(m.map); }
+      });
+    });
+    // Không phủ thêm lớp ShadowMaterial: mặt trăng theme night nằm sát chân trời, bóng dài phủ tối cả nền
+    // (đo thử: cát/cỏ tối hơn ảnh render ~25%). Bóng tĩnh đã có sẵn trong lightmap.
+    root.name = "canh_bake_g32";
+    scene.add(root);
+    live.glbRoot = root;
+  }
+  async function ensureGlb(){
+    if(live.glbState !== "none") return;
+    live.glbState = "loading";
+    try {
+      const info = await fetch("/api/canh3d").then(r => r.ok ? r.json() : {});
+      if(!info.glb) throw new Error("chưa có blender/ket_qua/hoiquan_tinh.glb");
+      const { DRACOLoader } = await import("three/addons/loaders/DRACOLoader.js");
+      const draco = new DRACOLoader(); draco.setDecoderPath(DRACO_DIR);
+      const ld = new GLTFLoader(); ld.setDRACOLoader(draco);
+      const gltf = await ld.loadAsync("/canh3d/hoiquan_tinh.glb");
+      draco.dispose();
+      setupGlb(gltf.scene);
+      live.glbState = "ok";
+    } catch(err){
+      live.glbState = "fail";
+      console.warn("[g3.2] Không nạp được cảnh bake, giữ cảnh dựng bằng code:", err?.message || err);
+      ctx.onGlb?.("fail");
+    }
+    live.applyMode();
+  }
+  // Trời giờ xanh lấy màu từ ảnh render Blender (du_phong_toan_canh.jpg): chân trời (73,88,129), lên cao tối dần.
+  // Màu nền cũng đi qua ACES ở OutputPass → đổi ngược trước, để ra đúng màu render.
+  const M_IN = new THREE.Matrix3().set(0.59719, 0.35458, 0.04823, 0.07600, 0.90834, 0.01566, 0.02840, 0.13383, 0.83777).invert();
+  const M_OUT = new THREE.Matrix3().set(1.60475, -0.53108, -0.07367, -0.10208, 1.10813, -0.00605, -0.00327, -0.07276, 1.07602).invert();
+  function invAcesRGB(srgb, exp){
+    const c = new THREE.Color().setRGB(srgb[0] / 255, srgb[1] / 255, srgb[2] / 255, THREE.SRGBColorSpace);
+    const v = new THREE.Vector3(c.r, c.g, c.b).applyMatrix3(M_OUT);
+    const fit = y => { y = Math.min(0.985, Math.max(0, y)); const A = 0.983729 * y - 1, Bq = 0.4329510 * y - 0.0245786, C = 0.238081 * y + 0.000090537; return (-Bq - Math.sqrt(Bq * Bq - 4 * A * C)) / (2 * A); };
+    v.set(fit(v.x), fit(v.y), fit(v.z)).applyMatrix3(M_IN).multiplyScalar(0.6 / exp);
+    return [Math.max(0, v.x), Math.max(0, v.y), Math.max(0, v.z)];
+  }
+  const SKY_STOPS = [[-90, [6, 10, 20]], [-4, [22, 30, 50]], [0, [70, 85, 126]], [4, [73, 88, 129]], [14, [58, 72, 107]], [35, [34, 44, 70]], [90, [16, 20, 34]]];   // [độ cao, sRGB]
+  let skyTex = null, skyExp = 0;
+  function bakeSky(exp){
+    if(skyTex && skyExp === exp) return skyTex;
+    const N = 128, data = new Uint16Array(N * 4);
+    for(let i = 0; i < N; i++){
+      const e = (i / (N - 1) - 0.5) * 180;
+      let k = 0; while(k < SKY_STOPS.length - 2 && e > SKY_STOPS[k + 1][0]) k++;
+      const [e0, c0] = SKY_STOPS[k], [e1, c1] = SKY_STOPS[k + 1], f = Math.min(1, Math.max(0, (e - e0) / (e1 - e0)));
+      const lin = invAcesRGB(c0.map((x, j) => x + (c1[j] - x) * f), exp);
+      for(let j = 0; j < 3; j++) data[i * 4 + j] = THREE.DataUtils.toHalfFloat(lin[j]);
+      data[i * 4 + 3] = THREE.DataUtils.toHalfFloat(1);
+    }
+    skyTex?.dispose();
+    skyTex = new THREE.DataTexture(data, 1, N, THREE.RGBAFormat, THREE.HalfFloatType);
+    skyTex.mapping = THREE.EquirectangularReflectionMapping; skyTex.magFilter = skyTex.minFilter = THREE.LinearFilter;
+    skyTex.colorSpace = THREE.LinearSRGBColorSpace; skyTex.needsUpdate = true; skyExp = exp;
+    return skyTex;
+  }
+  return worldGlbMode({...K, bakeSky, ensureGlb, invAcesRGB});
+}
+
+// g3.2 · bật/tắt cảnh bake theo mức đồ họa + bản đồ
+function worldGlbMode(K){
+  const {BLOOM_PHIM, BLOOM_STD, GLB_THEMES, THEMES, acesExp, bakeSky, bloomPass, codeAsync, codePartial, codeStatic, ctx, ensureGlb, glbAnim, invAcesRGB, live, renderer, scene, setTheme, sky, sync, water} = K;
+  // Biển: Water.js cộng sàng vec3(0.1) + phản chiếu trời → ở cảnh bake biển xám nhạt hơn hẳn ảnh render.
+  // Hệ số uSan (mặc định 1 = như cũ) chỉ hạ khi dùng cảnh bake.
+  water.material.uniforms.uSan = {value: 1};
+  water.material.fragmentShader = water.material.fragmentShader
+    .replace("uniform vec3 waterColor;", "uniform vec3 waterColor; uniform float uSan;")
+    .replace("vec3( 0.1 ) + reflectionSample * 0.9 + reflectionSample * specularLight", "( vec3( 0.1 ) + reflectionSample * 0.9 ) * uSan + reflectionSample * specularLight");
+  function applyMode(){
+    const want = !!ctx.glb3d && live.quality === "phim" && GLB_THEMES.has(live.curTheme);
+    if(want && live.glbState === "none") ensureGlb();
+    const on = want && live.glbState === "ok";
+    if(on !== live.glbOn || live.glbRoot && live.glbRoot.visible !== on){
+      live.glbOn = on;
+      for(const o of codeStatic) o.visible = !on;
+      for(const o of codePartial) o.visible = !on;
+      for(const o of codeAsync) o.visible = !on;
+      if(live.glbRoot) live.glbRoot.visible = on;
+      if(on) ctx.onGlb?.("ok");
+    }
+    sky.visible = !on;
+    water.material.uniforms.uSan.value = on ? 0.32 : 1;
+    scene.background = on ? bakeSky(renderer.toneMappingExposure) : null;
+    if(on) scene.fog.color.setRGB(...invAcesRGB([60, 74, 110], renderer.toneMappingExposure));
+    else scene.fog.color.set(THEMES[live.curTheme].fog);
+    const b = on ? BLOOM_PHIM : BLOOM_STD;
+    bloomPass.strength = b[0]; bloomPass.radius = b[1]; bloomPass.threshold = b[2];
+  }
+  live.applyMode = applyMode;   // phần trên (sync, setTheme, ensureGlb) gọi qua live vì khai báo ở đây
+  function setQuality(q){ live.quality = q === "phim" ? "phim" : "chuan"; applyMode(); }
+  const glbInfo = () => ({quality:live.quality, theme:live.curTheme, state:live.glbState, on:live.glbOn});
+  const qz = new THREE.Quaternion(), ZAX = new THREE.Vector3(0, 0, 1);
+  function animGlb(t){
+    if(!live.glbOn) return;
+    acesExp.value = renderer.toneMappingExposure;
+    if(glbAnim.blades) glbAnim.blades.quaternion.copy(glbAnim.q0).multiply(qz.setFromAxisAngle(ZAX, -t * 1.4));
+    if(glbAnim.spray) glbAnim.spray.scale.y = 1 + Math.sin(t * 6) * .25;
+    for(const b of glbAnim.boats) b.o.position.y = b.y0 + Math.sin(t * 1.3 + b.ph) * .16;
+    for(const m of glbAnim.falls) m.offset.y = -(t * 0.9) % 1;
+  }
+  document.fonts.ready.then(() => { live.guildName = null; if(ctx.state) sync(ctx.state); });
+  setTheme(live.curTheme);
+  return worldLoop({...K, animGlb, glbInfo, setQuality});
+}
+
+// Vòng lặp render + API trả về cho app.js
+function worldLoop(K){
+  const {H, W, airship, animFx, animGlb, astroRing1, astroRing2, beaconArm, birds, bloomPass, boats, camera, chars, composer, controls, ctx, dragonRoarLight, dragons, fallTex, flag, fly, glbInfo, grassUniforms, host, hoverTip, labelR, lacrima, live, mixers, prop, renderer, roarLightPos, scene, setAutoRotate, setDragons, setQuality, setTheme, sideFlags, skyIslEast, skyIslWest, snapshot, spray, stepFlight, sync, syncBusyLabel, syncSelection, syncSessions, water, windmillBlades} = K;
   /* ---- Vòng lặp render ---- */
   const clock = new THREE.Clock();
   let paused = false;
@@ -1134,13 +1407,7 @@ export function buildWorld(ctx){
   function loop(){
     if(paused){ requestAnimationFrame(loop); return; }
     const dt = Math.min(clock.getDelta(), .05), t = clock.elapsedTime;
-    if(flight){
-      flight.t = Math.min(1, flight.t + dt / 1.35);
-      const k = 1 - Math.pow(1 - flight.t, 3);
-      camera.position.lerpVectors(flight.p0, flight.p1, k);
-      controls.target.lerpVectors(flight.t0, flight.t1, k);
-      if(flight.t >= 1) flight = null;
-    }
+    stepFlight(dt);
     controls.update();
 
     water.material.uniforms.time.value += dt * 0.55;
@@ -1164,7 +1431,7 @@ export function buildWorld(ctx){
     });
 
     let activeLightDragon = dragons[0], maxLightPow = 0;
-    dragons.forEach((d, idx) => {
+    if(live.dragonsOn) dragons.forEach((d, idx) => {
       const o = d.cfg.orbit, a = t * o.spd + o.phase, da = 0.05 * Math.sign(o.spd);
       const x = o.cx + Math.cos(a) * o.rx, z = o.cz + (o.fig8 ? Math.sin(a * 2) : Math.sin(a)) * o.rz;
       const nx = o.cx + Math.cos(a + da) * o.rx, nz = o.cz + (o.fig8 ? Math.sin((a + da) * 2) : Math.sin(a + da)) * o.rz;
@@ -1210,7 +1477,7 @@ export function buildWorld(ctx){
     astroRing1.rotation.y = t * .9; astroRing1.rotation.x = Math.sin(t * .5) * .4;
     astroRing2.rotation.x = t * 1.3; astroRing2.rotation.z = t * .7;
     lacrima.rotation.y = t * 1.8;
-    lacrima.scale.setScalar(hasPendingDecree ? 1.1 + Math.sin(t * 5) * .18 : .95);
+    lacrima.scale.setScalar(live.hasPendingDecree ? 1.1 + Math.sin(t * 5) * .18 : .95);
     for(const f of [flag, ...sideFlags]){
       const pos = f.geometry.attributes.position;
       for(let v = 0; v < pos.count; v++){ const x = pos.getX(v); pos.setZ(v, Math.sin(x * 1.5 - t * 4.2) * .28 * (x + 3)/6); }
@@ -1218,7 +1485,8 @@ export function buildWorld(ctx){
     }
 
     for(const g of Object.values(chars)){
-      const u = g.userData, busy = typingNow.has(u.key), selected = u.key !== "user" && ctx.toSel.includes(u.key);
+      const u = g.userData, busy = live.typingNow.has(u.key) || !!u.sessBusy, selected = u.key !== "user" && ctx.toSel.includes(u.key);
+      syncBusyLabel(u, busy);
       const dx = u.target[0] - g.position.x, dz = u.target[1] - g.position.z, dist = Math.hypot(dx, dz);
       let walking = false;
       if(u.wander && !busy){
@@ -1240,6 +1508,7 @@ export function buildWorld(ctx){
 
     boats.forEach(b => { b.position.y = -1.9 + Math.sin(t * 1.3 + b.userData.bob) * .16; b.rotation.z = Math.sin(t + b.userData.bob) * .05; });
     spray.scale.y = 1 + Math.sin(t * 6) * .25;
+    animGlb(t);
     animFx(dt, t);
     composer.render();
     labelR.render(scene, camera);
@@ -1253,138 +1522,145 @@ export function buildWorld(ctx){
   };
   addEventListener("resize", fit);
   new ResizeObserver(fit).observe(host);   // mở/đóng bàn tròn làm khung 3D đổi cỡ
-  document.fonts.ready.then(() => { guildName = null; if(ctx.state) sync(ctx.state); });
-  setTheme(curTheme);
   loop();
-  return {sync, syncSelection, fly, setTheme, setAutoRotate, snapshot, setPaused};
-
-  /* ---- Texture PBR & Tờ nhiệm vụ ---- */
-  function questPaperTexture(j){
-    const c = document.createElement("canvas"); c.width = 192; c.height = 300; const g = c.getContext("2d");
-    const r = rank(j);
-    const bgMap = {new:"#fff8e7", want:"#ffefc2", applied:"#e0f6e4", skip:"#dcd7cc"};
-    const colMap = {S:"#d7263d", A:"#6f42c1", B:"#2563c9", C:"#2f8e42"};
-    g.fillStyle = bgMap[j.status] || "#fff8e7"; g.fillRect(0, 0, 192, 300);
-    g.strokeStyle = colMap[r]; g.lineWidth = 6; g.strokeRect(4, 4, 184, 292);
-    g.fillStyle = colMap[r]; g.fillRect(16, 18, 48, 48);
-    g.fillStyle = "#ffffff"; g.font = "bold 32px Georgia, serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(r, 40, 44);
-    g.fillStyle = "#7a4e00"; g.font = "bold 20px sans-serif"; g.textAlign = "left"; g.fillText(String(j.pay || "").slice(0, 14), 74, 44);
-    g.fillStyle = "#d9cbb0"; g.fillRect(16, 80, 160, 3);
-    g.fillStyle = "#1a2238"; g.font = "bold 19px sans-serif";
-    const words = String(j.title_vi || j.title).split(/\s+/);
-    let line = "", y = 112;
-    for(const w of words){
-      const test = line ? line + " " + w : w;
-      if(g.measureText(test).width > 160 && line){ g.fillText(line, 16, y); y += 25; line = w; if(y > 235) break; }
-      else line = test;
-    }
-    if(line && y <= 235) g.fillText(line, 16, y);
-    g.fillStyle = "#5c5040"; g.font = "14px sans-serif"; g.fillText(String(j.why || "").slice(0, 22), 16, 272);
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function masonryTexture(base, mortar, cols, rows){
-    const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
-    g.fillStyle = mortar; g.fillRect(0, 0, 256, 256);
-    const bw = 256/cols, bh = 256/rows;
-    for(let ry = 0; ry < rows; ry++){
-      const off = (ry % 2) * (bw / 2);
-      for(let cx = -1; cx <= cols; cx++){
-        const shade = ((cx * 17 + ry * 31) % 15) - 7;
-        g.fillStyle = base; g.fillRect(cx*bw + off + 2, ry*bh + 2, bw - 4, bh - 4);
-        g.fillStyle = shade > 0 ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"; g.fillRect(cx*bw + off + 2, ry*bh + 2, bw - 4, bh - 4);
-      }
-    }
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function tileRoofTexture(c1, c2){
-    const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
-    g.fillStyle = c2; g.fillRect(0, 0, 256, 256);
-    for(let y = 0; y < 256; y += 32) for(let x = 0; x < 256; x += 32){
-      g.fillStyle = ((x + y) / 32) % 2 ? c1 : c2; g.beginPath(); g.arc(x + 16, y + 16, 15, 0, Math.PI, false); g.fill();
-      g.fillStyle = c1; g.fillRect(x + 1, y, 30, 16);
-    }
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 3); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function woodPlankTexture(c1, c2){
-    const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
-    g.fillStyle = c1; g.fillRect(0, 0, 256, 256); g.fillStyle = c2;
-    for(let y = 0; y < 256; y += 32) g.fillRect(0, y, 256, 3);
-    for(let i = 0; i < 40; i++){ g.fillStyle = "rgba(0,0,0,0.08)"; g.fillRect(0, (i * 19) % 256, 256, 2); }
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function plasterTexture(c1, c2){
-    const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
-    g.fillStyle = c1; g.fillRect(0, 0, 256, 256);
-    for(let i = 0; i < 320; i++){ g.fillStyle = i % 2 ? c2 : "rgba(255,255,255,0.25)"; g.fillRect((i * 73) % 256, (i * 137) % 256, 8, 5); }
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function waterNormalFallback(){
-    const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d");
-    g.fillStyle = "rgb(128,128,255)"; g.fillRect(0, 0, 128, 128);
-    for(let y = 0; y < 128; y += 8) for(let x = 0; x < 128; x += 8){
-      g.fillStyle = `rgb(${Math.round(128 + Math.sin(x*.2 + y*.1)*35)},${Math.round(128 + Math.cos(y*.2 - x*.1)*35)},255)`; g.fillRect(x, y, 8, 8);
-    }
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
-  }
-  function radialTex(stops){
-    const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d");
-    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, stops[0]); gr.addColorStop(.45, stops[1]); gr.addColorStop(1, stops[2]);
-    g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
-  }
-  function waterFoamCanvas(){
-    const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
-    g.fillStyle = "#94ebff"; g.fillRect(0, 0, 256, 256); g.strokeStyle = "rgba(255,255,255,0.75)"; g.lineWidth = 4;
-    for(let y = 16; y < 256; y += 32){ g.beginPath(); for(let x = 0; x <= 256; x += 16){ const wy = y + Math.sin((x/256)*Math.PI*4 + y)*5; if(x === 0) g.moveTo(x, wy); else g.lineTo(x, wy); } g.stroke(); }
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 4); return t;
-  }
-  function compassRoseTexture(){
-    const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d");
-    const cx = 256, cy = 256;
-    g.fillStyle = "#dfd4be"; g.beginPath(); g.arc(cx, cy, 248, 0, 7); g.fill();
-    g.strokeStyle = "#b58b35"; g.lineWidth = 8; g.beginPath(); g.arc(cx, cy, 236, 0, 7); g.stroke();
-    g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, 195, 0, 7); g.stroke();
-    for(let i = 0; i < 8; i++){
-      const a = i * Math.PI/4, R = i % 2 === 0 ? 190 : 120;
-      g.fillStyle = i % 2 === 0 ? "#c72238" : "#223366";
-      g.beginPath(); g.moveTo(cx + Math.cos(a)*R, cy + Math.sin(a)*R); g.lineTo(cx + Math.cos(a+.22)*38, cy + Math.sin(a+.22)*38); g.lineTo(cx, cy); g.closePath(); g.fill();
-      g.fillStyle = i % 2 === 0 ? "#f2b83a" : "#4e649c";
-      g.beginPath(); g.moveTo(cx + Math.cos(a)*R, cy + Math.sin(a)*R); g.lineTo(cx + Math.cos(a-.22)*38, cy + Math.sin(a-.22)*38); g.lineTo(cx, cy); g.closePath(); g.fill();
-    }
-    g.fillStyle = "#fff4db"; g.beginPath(); g.arc(cx, cy, 32, 0, 7); g.fill(); g.strokeStyle = "#b58b35"; g.lineWidth = 5; g.stroke();
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function magicCircleTexture(){
-    const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d");
-    const cx = 256, cy = 256; g.strokeStyle = "#ffffff";
-    [232, 210, 146, 74].forEach((r, idx) => { g.lineWidth = idx === 0 ? 7 : idx === 2 ? 5 : 3; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI*2); g.stroke(); });
-    g.lineWidth = 4;
-    for(let k = 0; k < 2; k++){ g.beginPath(); for(let i = 0; i < 4; i++){ const a = (i*Math.PI/2) + (k*Math.PI/4), x = cx + Math.cos(a)*208, y = cy + Math.sin(a)*208; if(i === 0) g.moveTo(x, y); else g.lineTo(x, y); } g.closePath(); g.stroke(); }
-    for(let i = 0; i < 24; i++){ const a = (i/24)*Math.PI*2; g.lineWidth = i%3===0 ? 5 : 2; g.beginPath(); g.moveTo(cx+Math.cos(a)*212, cy+Math.sin(a)*212); g.lineTo(cx+Math.cos(a)*228, cy+Math.sin(a)*228); g.stroke(); }
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function animeFaceTexture(eyeCol){
-    const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d");
-    g.fillStyle = "#f8d4af"; g.fillRect(0, 0, 128, 128);
-    g.fillStyle = "rgba(242,120,120,0.35)"; g.beginPath(); g.ellipse(26, 76, 11, 6, 0, 0, 7); g.fill(); g.beginPath(); g.ellipse(102, 76, 11, 6, 0, 0, 7); g.fill();
-    [38, 90].forEach(ex => {
-      g.fillStyle = "#ffffff"; g.beginPath(); g.ellipse(ex, 56, 13, 16, 0, 0, 7); g.fill();
-      g.fillStyle = eyeCol; g.beginPath(); g.ellipse(ex, 57, 9, 12, 0, 0, 7); g.fill();
-      g.fillStyle = "#121521"; g.beginPath(); g.arc(ex, 58, 5, 0, 7); g.fill();
-      g.fillStyle = "#ffffff"; g.beginPath(); g.arc(ex - 4, 51, 3.5, 0, 7); g.fill(); g.beginPath(); g.arc(ex + 3, 62, 1.8, 0, 7); g.fill();
-      g.strokeStyle = "#2b1d14"; g.lineWidth = 3.5; g.beginPath(); g.arc(ex, 55, 13, Math.PI*1.15, Math.PI*1.85); g.stroke();
-    });
-    g.strokeStyle = "#8a422b"; g.lineWidth = 3; g.beginPath(); g.arc(64, 84, 9, 0.2, Math.PI - 0.2); g.stroke();
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-  }
-  function drawVectorCrest(g, cx, cy, sc){
-    g.save(); g.translate(cx, cy); g.scale(sc, sc);
-    const gr = g.createLinearGradient(0, -50, 0, 50); gr.addColorStop(0, "#ffe074"); gr.addColorStop(.55, "#ff7a29"); gr.addColorStop(1, "#d7263d");
-    g.fillStyle = gr; g.beginPath(); g.moveTo(0, -48); g.bezierCurveTo(-24, -24, -36, -2, -32, 22); g.bezierCurveTo(-28, 40, -12, 48, 0, 52); g.bezierCurveTo(12, 48, 28, 40, 32, 22); g.bezierCurveTo(36, -2, 24, -24, 0, -48); g.fill();
-    g.fillStyle = "#fff4cf"; g.beginPath(); g.moveTo(-16, -20); g.lineTo(-34, -40); g.lineTo(-24, -8); g.closePath(); g.fill();
-    g.beginPath(); g.moveTo(16, -20); g.lineTo(34, -40); g.lineTo(24, -8); g.closePath(); g.fill(); g.restore();
-  }
-  function crestReliefTexture(){ const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"); g.fillStyle = "#3b1c12"; g.beginPath(); g.arc(128, 128, 114, 0, 7); g.fill(); g.strokeStyle = "#f2c14e"; g.lineWidth = 10; g.stroke(); drawVectorCrest(g, 128, 128, 1.8); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
-  function bannerTexture(color){ const c = document.createElement("canvas"); c.width = 192; c.height = 256; const g = c.getContext("2d"); g.fillStyle = color; g.fillRect(0, 0, 192, 224); g.beginPath(); g.moveTo(0, 224); g.lineTo(96, 256); g.lineTo(192, 224); g.fill(); g.fillStyle = "#f2c14e"; g.fillRect(0, 0, 192, 10); g.fillRect(8, 10, 6, 210); g.fillRect(178, 10, 6, 210); g.fillStyle = "#261614"; g.beginPath(); g.arc(96, 110, 64, 0, 7); g.fill(); g.strokeStyle = "#f2c14e"; g.lineWidth = 4; g.stroke(); drawVectorCrest(g, 96, 110, 1.0); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
-  function flagTexture(color){ const c = document.createElement("canvas"); c.width = 160; c.height = 96; const g = c.getContext("2d"); g.fillStyle = color; g.fillRect(0, 0, 160, 96); g.fillStyle = "#f2c14e"; g.fillRect(0, 0, 160, 6); g.fillRect(0, 90, 160, 6); drawVectorCrest(g, 80, 48, 0.72); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
-  function signTexture(text){ const c = document.createElement("canvas"); c.width = 1024; c.height = 176; const g = c.getContext("2d"); g.fillStyle = "#4d2a16"; g.fillRect(0, 0, 1024, 176); g.fillStyle = "#754726"; g.fillRect(10, 10, 1004, 156); g.fillStyle = "#ffd75e"; g.font = '800 100px "Grenze Gotisch", serif'; g.textAlign = "center"; g.textBaseline = "middle"; g.shadowColor = "#291206"; g.shadowOffsetY = 6; g.fillText(text, 512, 92, 960); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }
+  return {sync, syncSelection, syncSessions, fly, setTheme, setAutoRotate, snapshot, setPaused, setQuality, glbInfo, setDragons};
 }
+
+/* ---- Nhãn 2D (CSS2D) — chữ đi vào textContent, không qua HTML ---- */
+function label(parent, title, sub, x, y, z, action){
+  const div = document.createElement("div"); div.className = "lbl";
+  if(action) div.dataset.action = action; else div.style.pointerEvents = "none";
+  const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = String(title ?? ""); div.append(tag);
+  if(sub){ const sp = document.createElement("span"); sp.className = "sub"; sp.textContent = String(sub); div.append(sp); }
+  const o = new CSS2DObject(div); o.position.set(x, y, z); parent.add(o); return div;
+}
+
+/* ---- Texture PBR & Tờ nhiệm vụ ---- */
+function questPaperTexture(j, rank){
+  const c = document.createElement("canvas"); c.width = 192; c.height = 300; const g = c.getContext("2d");
+  const r = rank(j);
+  const bgMap = {new:"#fff8e7", want:"#ffefc2", applied:"#e0f6e4", skip:"#dcd7cc"};
+  const colMap = {S:"#d7263d", A:"#6f42c1", B:"#2563c9", C:"#2f8e42"};
+  g.fillStyle = bgMap[j.status] || "#fff8e7"; g.fillRect(0, 0, 192, 300);
+  g.strokeStyle = colMap[r]; g.lineWidth = 6; g.strokeRect(4, 4, 184, 292);
+  g.fillStyle = colMap[r]; g.fillRect(16, 18, 48, 48);
+  g.fillStyle = "#ffffff"; g.font = "bold 32px Georgia, serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(r, 40, 44);
+  g.fillStyle = "#7a4e00"; g.font = "bold 20px sans-serif"; g.textAlign = "left"; g.fillText(String(j.pay || "").slice(0, 14), 74, 44);
+  g.fillStyle = "#d9cbb0"; g.fillRect(16, 80, 160, 3);
+  g.fillStyle = "#1a2238"; g.font = "bold 19px sans-serif";
+  const words = String(j.title_vi || j.title).split(/\s+/);
+  let line = "", y = 112;
+  for(const w of words){
+    const test = line ? line + " " + w : w;
+    if(g.measureText(test).width > 160 && line){ g.fillText(line, 16, y); y += 25; line = w; if(y > 235) break; }
+    else line = test;
+  }
+  if(line && y <= 235) g.fillText(line, 16, y);
+  g.fillStyle = "#5c5040"; g.font = "14px sans-serif"; g.fillText(String(j.why || "").slice(0, 22), 16, 272);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function masonryTexture(base, mortar, cols, rows){
+  const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
+  g.fillStyle = mortar; g.fillRect(0, 0, 256, 256);
+  const bw = 256/cols, bh = 256/rows;
+  for(let ry = 0; ry < rows; ry++){
+    const off = (ry % 2) * (bw / 2);
+    for(let cx = -1; cx <= cols; cx++){
+      const shade = ((cx * 17 + ry * 31) % 15) - 7;
+      g.fillStyle = base; g.fillRect(cx*bw + off + 2, ry*bh + 2, bw - 4, bh - 4);
+      g.fillStyle = shade > 0 ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"; g.fillRect(cx*bw + off + 2, ry*bh + 2, bw - 4, bh - 4);
+    }
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function tileRoofTexture(c1, c2){
+  const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
+  g.fillStyle = c2; g.fillRect(0, 0, 256, 256);
+  for(let y = 0; y < 256; y += 32) for(let x = 0; x < 256; x += 32){
+    g.fillStyle = ((x + y) / 32) % 2 ? c1 : c2; g.beginPath(); g.arc(x + 16, y + 16, 15, 0, Math.PI, false); g.fill();
+    g.fillStyle = c1; g.fillRect(x + 1, y, 30, 16);
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 3); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function woodPlankTexture(c1, c2){
+  const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
+  g.fillStyle = c1; g.fillRect(0, 0, 256, 256); g.fillStyle = c2;
+  for(let y = 0; y < 256; y += 32) g.fillRect(0, y, 256, 3);
+  for(let i = 0; i < 40; i++){ g.fillStyle = "rgba(0,0,0,0.08)"; g.fillRect(0, (i * 19) % 256, 256, 2); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function plasterTexture(c1, c2){
+  const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
+  g.fillStyle = c1; g.fillRect(0, 0, 256, 256);
+  for(let i = 0; i < 320; i++){ g.fillStyle = i % 2 ? c2 : "rgba(255,255,255,0.25)"; g.fillRect((i * 73) % 256, (i * 137) % 256, 8, 5); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function waterNormalFallback(){
+  const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d");
+  g.fillStyle = "rgb(128,128,255)"; g.fillRect(0, 0, 128, 128);
+  for(let y = 0; y < 128; y += 8) for(let x = 0; x < 128; x += 8){
+    g.fillStyle = `rgb(${Math.round(128 + Math.sin(x*.2 + y*.1)*35)},${Math.round(128 + Math.cos(y*.2 - x*.1)*35)},255)`; g.fillRect(x, y, 8, 8);
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+function radialTex(stops){
+  const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d");
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, stops[0]); gr.addColorStop(.45, stops[1]); gr.addColorStop(1, stops[2]);
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
+}
+function waterFoamCanvas(){
+  const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
+  g.fillStyle = "#94ebff"; g.fillRect(0, 0, 256, 256); g.strokeStyle = "rgba(255,255,255,0.75)"; g.lineWidth = 4;
+  for(let y = 16; y < 256; y += 32){ g.beginPath(); for(let x = 0; x <= 256; x += 16){ const wy = y + Math.sin((x/256)*Math.PI*4 + y)*5; if(x === 0) g.moveTo(x, wy); else g.lineTo(x, wy); } g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 4); return t;
+}
+function compassRoseTexture(){
+  const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d");
+  const cx = 256, cy = 256;
+  g.fillStyle = "#dfd4be"; g.beginPath(); g.arc(cx, cy, 248, 0, 7); g.fill();
+  g.strokeStyle = "#b58b35"; g.lineWidth = 8; g.beginPath(); g.arc(cx, cy, 236, 0, 7); g.stroke();
+  g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, 195, 0, 7); g.stroke();
+  for(let i = 0; i < 8; i++){
+    const a = i * Math.PI/4, R = i % 2 === 0 ? 190 : 120;
+    g.fillStyle = i % 2 === 0 ? "#c72238" : "#223366";
+    g.beginPath(); g.moveTo(cx + Math.cos(a)*R, cy + Math.sin(a)*R); g.lineTo(cx + Math.cos(a+.22)*38, cy + Math.sin(a+.22)*38); g.lineTo(cx, cy); g.closePath(); g.fill();
+    g.fillStyle = i % 2 === 0 ? "#f2b83a" : "#4e649c";
+    g.beginPath(); g.moveTo(cx + Math.cos(a)*R, cy + Math.sin(a)*R); g.lineTo(cx + Math.cos(a-.22)*38, cy + Math.sin(a-.22)*38); g.lineTo(cx, cy); g.closePath(); g.fill();
+  }
+  g.fillStyle = "#fff4db"; g.beginPath(); g.arc(cx, cy, 32, 0, 7); g.fill(); g.strokeStyle = "#b58b35"; g.lineWidth = 5; g.stroke();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function magicCircleTexture(){
+  const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d");
+  const cx = 256, cy = 256; g.strokeStyle = "#ffffff";
+  [232, 210, 146, 74].forEach((r, idx) => { g.lineWidth = idx === 0 ? 7 : idx === 2 ? 5 : 3; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI*2); g.stroke(); });
+  g.lineWidth = 4;
+  for(let k = 0; k < 2; k++){ g.beginPath(); for(let i = 0; i < 4; i++){ const a = (i*Math.PI/2) + (k*Math.PI/4), x = cx + Math.cos(a)*208, y = cy + Math.sin(a)*208; if(i === 0) g.moveTo(x, y); else g.lineTo(x, y); } g.closePath(); g.stroke(); }
+  for(let i = 0; i < 24; i++){ const a = (i/24)*Math.PI*2; g.lineWidth = i%3===0 ? 5 : 2; g.beginPath(); g.moveTo(cx+Math.cos(a)*212, cy+Math.sin(a)*212); g.lineTo(cx+Math.cos(a)*228, cy+Math.sin(a)*228); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function animeFaceTexture(eyeCol){
+  const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d");
+  g.fillStyle = "#f8d4af"; g.fillRect(0, 0, 128, 128);
+  g.fillStyle = "rgba(242,120,120,0.35)"; g.beginPath(); g.ellipse(26, 76, 11, 6, 0, 0, 7); g.fill(); g.beginPath(); g.ellipse(102, 76, 11, 6, 0, 0, 7); g.fill();
+  [38, 90].forEach(ex => {
+    g.fillStyle = "#ffffff"; g.beginPath(); g.ellipse(ex, 56, 13, 16, 0, 0, 7); g.fill();
+    g.fillStyle = eyeCol; g.beginPath(); g.ellipse(ex, 57, 9, 12, 0, 0, 7); g.fill();
+    g.fillStyle = "#121521"; g.beginPath(); g.arc(ex, 58, 5, 0, 7); g.fill();
+    g.fillStyle = "#ffffff"; g.beginPath(); g.arc(ex - 4, 51, 3.5, 0, 7); g.fill(); g.beginPath(); g.arc(ex + 3, 62, 1.8, 0, 7); g.fill();
+    g.strokeStyle = "#2b1d14"; g.lineWidth = 3.5; g.beginPath(); g.arc(ex, 55, 13, Math.PI*1.15, Math.PI*1.85); g.stroke();
+  });
+  g.strokeStyle = "#8a422b"; g.lineWidth = 3; g.beginPath(); g.arc(64, 84, 9, 0.2, Math.PI - 0.2); g.stroke();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function drawVectorCrest(g, cx, cy, sc){
+  g.save(); g.translate(cx, cy); g.scale(sc, sc);
+  const gr = g.createLinearGradient(0, -50, 0, 50); gr.addColorStop(0, "#ffe074"); gr.addColorStop(.55, "#ff7a29"); gr.addColorStop(1, "#d7263d");
+  g.fillStyle = gr; g.beginPath(); g.moveTo(0, -48); g.bezierCurveTo(-24, -24, -36, -2, -32, 22); g.bezierCurveTo(-28, 40, -12, 48, 0, 52); g.bezierCurveTo(12, 48, 28, 40, 32, 22); g.bezierCurveTo(36, -2, 24, -24, 0, -48); g.fill();
+  g.fillStyle = "#fff4cf"; g.beginPath(); g.moveTo(-16, -20); g.lineTo(-34, -40); g.lineTo(-24, -8); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(16, -20); g.lineTo(34, -40); g.lineTo(24, -8); g.closePath(); g.fill(); g.restore();
+}
+function crestReliefTexture(){ const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"); g.fillStyle = "#3b1c12"; g.beginPath(); g.arc(128, 128, 114, 0, 7); g.fill(); g.strokeStyle = "#f2c14e"; g.lineWidth = 10; g.stroke(); drawVectorCrest(g, 128, 128, 1.8); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
+function bannerTexture(color){ const c = document.createElement("canvas"); c.width = 192; c.height = 256; const g = c.getContext("2d"); g.fillStyle = color; g.fillRect(0, 0, 192, 224); g.beginPath(); g.moveTo(0, 224); g.lineTo(96, 256); g.lineTo(192, 224); g.fill(); g.fillStyle = "#f2c14e"; g.fillRect(0, 0, 192, 10); g.fillRect(8, 10, 6, 210); g.fillRect(178, 10, 6, 210); g.fillStyle = "#261614"; g.beginPath(); g.arc(96, 110, 64, 0, 7); g.fill(); g.strokeStyle = "#f2c14e"; g.lineWidth = 4; g.stroke(); drawVectorCrest(g, 96, 110, 1.0); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
+function flagTexture(color){ const c = document.createElement("canvas"); c.width = 160; c.height = 96; const g = c.getContext("2d"); g.fillStyle = color; g.fillRect(0, 0, 160, 96); g.fillStyle = "#f2c14e"; g.fillRect(0, 0, 160, 6); g.fillRect(0, 90, 160, 6); drawVectorCrest(g, 80, 48, 0.72); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
+function signTexture(text){ const c = document.createElement("canvas"); c.width = 1024; c.height = 176; const g = c.getContext("2d"); g.fillStyle = "#4d2a16"; g.fillRect(0, 0, 1024, 176); g.fillStyle = "#754726"; g.fillRect(10, 10, 1004, 156); g.fillStyle = "#ffd75e"; g.font = '800 100px "Grenze Gotisch", serif'; g.textAlign = "center"; g.textBaseline = "middle"; g.shadowColor = "#291206"; g.shadowOffsetY = 6; g.fillText(text, 512, 92, 960); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }

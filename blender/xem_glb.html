@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- g3.1 · Trang xem thử hoiquan_tinh.glb bằng đúng Three.js 0.170 + DRACOLoader như web/ (không sửa web/).
+     Mở qua máy chủ tĩnh tại thư mục blender/ (vd: python -m http.server 8799 --directory blender) rồi vào /xem_glb.html,
+     hoặc mở trực tiếp file và chọn GLB bằng nút "Chọn GLB". -->
+<html lang="vi"><head><meta charset="utf-8"><title>Xem thử GLB Hội quán (g3.1)</title>
+<style>html,body{margin:0;height:100%;background:#121520;color:#e8e2d4;font:13px/1.4 system-ui,sans-serif;overflow:hidden}
+#tt{position:fixed;left:10px;top:10px;background:rgba(10,12,18,.8);padding:8px 10px;border-radius:8px;max-width:420px;white-space:pre-wrap}
+#tt b{color:#f5bd3d}</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script></head><body>
+<div id="tt"><b>GLB Hội quán · g3.1</b>
+<span id="st">Đang nạp…</span>
+<input type="file" id="f" accept=".glb"></div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+
+const st = document.getElementById("st");
+const renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color("#121520");
+scene.fog = new THREE.FogExp2(0x121520, 0.0035);
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.5, 1200);
+camera.position.set(74, 48, 92);
+const controls = new OrbitControls(camera, renderer.domElement); controls.target.set(0, 7, -4); controls.update();
+// đèn cho phần DONG_/PBR_ (phần TINH_ là unlit, ánh sáng đã bake sẵn)
+scene.add(new THREE.HemisphereLight(0x5a6b9a, 0x1a1510, 0.6));
+const moon = new THREE.DirectionalLight(0x9db4ff, 0.8); moon.position.set(-45, 75, -55); scene.add(moon);
+const warm = new THREE.PointLight(0xff8a3c, 600, 60, 2); warm.position.set(0, 14, 6); scene.add(warm);
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshStandardMaterial({color:0x06121c, roughness:0.15}));
+sea.rotation.x = -Math.PI / 2; sea.position.y = -2.25; scene.add(sea);
+
+const draco = new DRACOLoader(); draco.setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/");
+const loader = new GLTFLoader(); loader.setDRACOLoader(draco);
+let root = null;
+function onLoad(gltf){
+  if(root) scene.remove(root);
+  root = gltf.scene; scene.add(root);
+  const kq = {tinh:0, dong:0, pbr:0, moc:0, unlit:0, tamGiac:0, bamDuoc:[], loi:[]};
+  root.traverse(o => {
+    const n = o.name || "";
+    if(n.startsWith("TINH_")) kq.tinh++; else if(n.startsWith("DONG_")) kq.dong++; else if(n.startsWith("PBR_")) kq.pbr++; else if(n.startsWith("MOC_")) kq.moc++;
+    if(o.userData?.action) kq.bamDuoc.push(n + " → " + o.userData.action);
+    if(o.isMesh){
+      const g = o.geometry; kq.tamGiac += (g.index ? g.index.count : g.attributes.position.count) / 3;
+      if(o.material?.isMeshBasicMaterial){ kq.unlit++; o.material.toneMapped = false; }   // texture bake đã qua AgX
+    }
+  });
+  window.__ket_qua = kq;
+  st.textContent = `TINH ${kq.tinh} · DONG ${kq.dong} · PBR ${kq.pbr} · MOC ${kq.moc}\nunlit ${kq.unlit} · ${Math.round(kq.tamGiac).toLocaleString("vi")} tam giác\nBấm được:\n` + kq.bamDuoc.join("\n");
+}
+const fail = e => { st.textContent = "Không nạp được GLB: " + (e?.message || e) + "\nChọn file bằng nút bên dưới."; window.__ket_qua = {loi: String(e?.message || e)}; };
+if(window.__GLB_B64){
+  const bin = Uint8Array.from(atob(window.__GLB_B64), c => c.charCodeAt(0));
+  loader.parse(bin.buffer, "", onLoad, fail);
+} else loader.load("ket_qua/hoiquan_tinh.glb", onLoad, undefined, fail);
+document.getElementById("f").onchange = e => { const r = new FileReader(); r.onload = () => loader.parse(r.result, "", onLoad, fail); r.readAsArrayBuffer(e.target.files[0]); };
+addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script></body></html>

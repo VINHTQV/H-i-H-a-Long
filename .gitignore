@@ -23,3 +23,11 @@ uploads/
 logs/
 *.truoc_h11
 backups/
+# Logo riêng của Hội trưởng (ảnh tự gửi) – chỉ dùng trên máy
+web/logo_hoi.png
+# g3.1 Blender: sản phẩm build nặng (GLB, .blend, ảnh render, texture bake ~ vài chục MB) – KHÔNG đưa lên repo công khai.
+# Tạo lại bằng: blender -b --python blender/dung_canh.py -- --buoc tat_ca  (kích thước ghi trong blender/README.md)
+blender/ket_qua/
+*.glb
+*.blend
+*.blend1

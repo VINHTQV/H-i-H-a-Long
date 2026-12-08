@@ -29,7 +29,7 @@
       <div class="dbrand-crest"><img id="dLogo" alt="Huy hiệu Hỏa Long"></div>
       <div class="dbrand-meta">
         <b id="dName">Hỏa Long</b>
-        <small>GIS Freelance Guild</small>
+        <small id="dSub">GIS Freelance Guild</small>
       </div>
     </div>
     <div class="dnav" id="dNav"></div>
@@ -111,9 +111,12 @@
   <div class="msgs" id="msgs"></div>
   <div class="dropzone hide" id="dropzone"><i class="ti ti-upload"></i>Thả tệp vào đây để gửi</div>
   <div class="quick">
-    <button data-q="Cả nhóm: nên nhận nhiệm vụ nào trước với {connects} Connects?">Chọn nhiệm vụ</button>
-    <button data-q="Viết proposal cho nhiệm vụ hạng S">Viết proposal</button>
-    <button data-q="Hướng dẫn xác minh danh tính trên Upwork">Xác minh ID</button>
+    <button class="q-fl" data-q="Cả nhóm: nên nhận nhiệm vụ nào trước với {connects} Connects?">Chọn nhiệm vụ</button>
+    <button class="q-fl" data-q="Viết proposal cho nhiệm vụ hạng S">Viết proposal</button>
+    <button class="q-fl" data-q="Hướng dẫn xác minh danh tính trên Upwork">Xác minh ID</button>
+    <button class="q-ct" data-q="Cả nhóm: hôm nay nên làm việc nào trước trong các việc hội đang mở?">Việc nào trước</button>
+    <button class="q-ct" data-q="Tóm tắt tiến độ các phiên Claude đang chạy, phiên nào đang chờ tôi?">Tiến độ phiên</button>
+    <button class="q-ct" data-q="Soát kết quả này theo cổng xong: bằng chứng, đối chứng, chưa kiểm được gì, để lại gì.">Soát cổng xong</button>
     <button data-debate="1" class="qdebate" title="Codex và Gemini cùng trả lời câu trong ô nhập, phản biện nhau, rồi Claude tổng kết để anh quyết"><i class="ti ti-swords"></i>Tranh luận</button>
   </div>
   <div class="draft-hint hide" id="draftHint">
@@ -146,6 +149,7 @@
   <button data-cam="board" title="Bay tới bảng nhiệm vụ"><i class="ti ti-clipboard-list"></i><span class="lb">Bảng NV</span></button>
   <button data-ui="scenic" title="Ngắm cảnh (H)"><i class="ti ti-photo"></i><span class="lb">Ngắm cảnh</span></button>
   <button data-ui="theme" title="Đổi bản đồ (M)"><i class="ti ti-palette"></i><span class="lb">Bản đồ</span></button>
+  <button data-ui="dragons" id="dragonBtn" title="Tắt rồng"><i class="ti ti-flame"></i><span class="lb">Rồng</span></button>
   <button data-ui="help" title="Phím tắt (?)"><i class="ti ti-help"></i><span class="lb">?</span></button>
 </div>
 <div class="thmenu hide" id="thMenu"></div>

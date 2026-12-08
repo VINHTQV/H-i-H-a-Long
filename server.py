@@ -25,10 +25,34 @@ import unicodedata
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import phien_claude   # nhóm Công ty: các phiên Claude trên máy + hộp thư chuyển tin (logic "con tàu")
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.realpath(os.path.join(ROOT, "web"))   # giao diện: index.html, style.css, app.js, world.js
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-             ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+             ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
+             ".png": "image/png"}   # web/logo_hoi.png: logo riêng của Hội trưởng (không lên git)
+# g3.2: cảnh tĩnh bake bằng Blender (blender/ket_qua, bị .gitignore). Chỉ phát đúng các file trong danh sách này.
+CANH3D_DIR = os.path.realpath(os.path.join(ROOT, "blender", "ket_qua"))
+CANH3D_FILES = {"hoiquan_tinh.glb": "model/gltf-binary", "du_phong_toan_canh.jpg": "image/jpeg"}
+
+
+def canh3d_file(name):
+    """Đường dẫn thật + kiểu MIME của file cảnh 3D được phép phát, hoặc None (tên lạ / chưa build)."""
+    ctype = CANH3D_FILES.get(name)
+    if not ctype:
+        return None
+    full = os.path.realpath(os.path.join(CANH3D_DIR, name))
+    if not full.startswith(CANH3D_DIR + os.sep) or not os.path.isfile(full):
+        return None
+    return full, ctype
+
+
+def canh3d_info():
+    """Cho web biết có GLB/ảnh dự phòng không, để khỏi gọi file thiếu (tránh lỗi 404 trên console)."""
+    glb = canh3d_file("hoiquan_tinh.glb")
+    return {"glb": bool(glb), "kich_thuoc": os.path.getsize(glb[0]) if glb else 0,
+            "anh": bool(canh3d_file("du_phong_toan_canh.jpg"))}
 # Thư mục được phép đọc báo cáo .md: thư mục cha của quanly (vd E:\freelancers).
 MD_BASE = os.path.realpath(os.path.dirname(ROOT))
 MD_SKIP = {".git", "node_modules", "__pycache__", ".claude", "assets",
@@ -458,10 +482,15 @@ def find_codex():
     exe = shutil.which("codex")
     if exe:
         return exe
+    # App Codex chép CLI ra %LOCALAPPDATA%\OpenAI\Codex\bin\<mã>\codex.exe – bản này chạy được.
+    # codex.exe trong WindowsApps thì Windows chặn chạy thẳng (07/12: WinError 5 Access is denied).
+    local = glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "OpenAI", "Codex", "bin", "*", "codex.exe"))
+    if local:
+        return max(local, key=os.path.getmtime)
     try:
         loc = subprocess.run(["powershell", "-NoProfile", "-Command",
                               "(Get-AppxPackage OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"],
-                             capture_output=True, text=True, timeout=30).stdout.strip()
+                             capture_output=True, text=True, timeout=30, creationflags=NOWINDOW).stdout.strip()
         exe = os.path.join(loc, "app", "resources", "codex.exe") if loc else ""
         return exe if exe and os.path.exists(exe) else None
     except (OSError, subprocess.SubprocessError):
@@ -781,7 +810,7 @@ def run_codex(prompt, model, thread=None, ch=ROUNDTABLE):
     env = {k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "CLICOLOR_FORCE")}
     env["NO_COLOR"] = "1"
     p = subprocess.run(cmd, input=prompt.encode("utf-8"), capture_output=True, timeout=AGENT_TIMEOUT, cwd=AGENT_DIRS["codex"],
-                       env=env)
+                       env=env, creationflags=NOWINDOW)   # 08/12: thiếu cờ này thì chạy ngầm (pythonw) mỗi lượt Codex bật 1 cửa sổ terminal
     err_all = ANSI.sub("", p.stderr.decode("utf-8", "replace"))   # có máy vẫn tô màu: "\x1b[1msession id:\x1b[0m"
     m = re.search(r"session id:\s*([0-9a-f-]{36})", err_all)
     if m and m.group(1) != thread:
@@ -1074,7 +1103,7 @@ def watchdog():
             if codex_exe() and time.time() - last_codex > CODEX_CHECK_EVERY:
                 last_codex = time.time()
                 try:
-                    out = subprocess.run([CODEX, "login", "status"], capture_output=True, timeout=30)
+                    out = subprocess.run([CODEX, "login", "status"], capture_output=True, timeout=30, creationflags=NOWINDOW)
                     msg = (out.stdout + out.stderr).decode("utf-8", "replace")
                     logged = "logged in" in msg.lower() and "not logged" not in msg.lower()
                 except (OSError, subprocess.SubprocessError) as e:
@@ -1256,6 +1285,11 @@ MAX_RETURNS = 3       # trả lại quá 3 lần thì chuyển Hội trưởng q
 SUB_ST = {"todo": "chờ", "doing": "đang làm", "review": "chờ duyệt", "redo": "cần sửa", "done": "xong",
           "escalated": "chờ Hội trưởng quyết"}
 DONE_RE = re.compile(r"\bXONG\s+(g\d+\.\d+)\b", re.I)
+# Nhóm Công ty (07/12): Claude trực điều phối các PHIÊN Claude trên máy. Người làm việc con "phien:<mã CLI 36 ký tự>";
+# việc giao qua hộp thư chuyển tin (Claude trực gửi nguyên văn vào phiên), phiên làm xong tự chạy claude.py báo về.
+PHIEN_LEASE_MIN = 180   # phiên Claude làm việc thật (sửa code, xử lý dữ liệu): giữ thẻ lâu hơn agent trả lời
+PHIEN_RE = re.compile(r"phien:([0-9a-f-]{36})")
+CLAUDE_PY = os.path.join(ROOT, "claude.py")
 REPORT_RE = re.compile(r"(bao_cao[\\/][\w.\-]+\.md)")
 
 
@@ -1307,8 +1341,32 @@ def dispatch_text(g, sub):
             f"«XONG {sub['id']}». Giữ thẻ tối đa {LEASE_MIN} phút; việc dài thì báo tiến độ.")
 
 
+def is_phien(owner):
+    return bool(PHIEN_RE.fullmatch(str(owner or "")))
+
+
+def dispatch_phien(state, g, sub):
+    """Giao việc con cho một phiên Claude: bỏ vào hộp thư chuyển tin (Claude trực gửi nguyên văn vào phiên),
+    ghi một dòng lên bàn tròn để Hội trưởng thấy ai đang làm gì."""
+    note = f"\nGhi chú lần sửa {sub['returns']}: {sub['note']}" if sub.get("returns") and sub.get("note") else ""
+    text = (f"[Hội quán · Công ty] Claude trực giao việc con {sub['id']} (việc lớn {g['id']}: {g['title']}):\n"
+            f"{sub['title']}{note}\n\n"
+            f"Làm theo luật «cổng xong» (bằng chứng, đối chứng, chưa kiểm được gì, để lại gì). Làm xong thì báo về bàn tròn:\n"
+            f"python \"{CLAUDE_PY}\" task --ws congty review {sub['id']} \"đường dẫn báo cáo hoặc kết quả một dòng\"\n"
+            f"Không làm được thì vẫn chạy lệnh trên, ghi rõ vướng gì.")
+    item = phien_claude.enqueue(text, PHIEN_RE.fullmatch(sub["owner"]).group(1))
+    sub["owner_title"] = item["target_title"]
+    sub["status"], sub["updated"] = "doing", now()
+    sub["lease_until"] = (datetime.now() + timedelta(minutes=PHIEN_LEASE_MIN)).isoformat(timespec="seconds")
+    state["messages"].append({"from": "claude", "time": now(),
+                              "text": f"Giao {sub['id']} «{sub['title']}» cho phiên «{item['target_title']}»."})
+    g["status"] = "running"
+
+
 def dispatch(state, g, sub):
     """Giao việc con cho Codex/Gemini: đăng tin của Claude lên bàn tròn, thẻ sang 'đang làm' với hợp đồng 15 phút."""
+    if is_phien(sub["owner"]):
+        return dispatch_phien(state, g, sub)
     sub["status"], sub["updated"] = "doing", now()
     sub["lease_until"] = (datetime.now() + timedelta(minutes=LEASE_MIN)).isoformat(timespec="seconds")
     state["messages"].append({"from": "claude", "time": now(), "to": [sub["owner"]], "text": dispatch_text(g, sub)})
@@ -1318,15 +1376,34 @@ def dispatch(state, g, sub):
 def coord_action(state, a):
     """Thao tác điều phối từ claude.py (máy cục bộ) hoặc từ bảng. Trả (mô tả, [agent cần đánh thức])."""
     act, wake = a.get("action"), []
+    if act == "goal":   # Claude trực tự mở việc lớn từ một lệnh trên bàn tròn (không đánh thức lại chính mình)
+        title = str(a.get("title") or "").strip()[:200]
+        if not title:
+            raise ValueError("việc lớn cần tiêu đề")
+        goals = state.setdefault("goals", [])
+        gid = f"g{max([int(x['id'][1:]) for x in goals] or [0]) + 1}"
+        goals.append({"id": gid, "title": title, "desc": str(a.get("desc") or "")[:2000], "status": "planning",
+                      "created": now(), "subtasks": []})
+        return gid, wake
     if act == "add":
         g = next((x for x in state.get("goals", []) if x["id"] == a.get("goal")), None)
         if not g:
             raise KeyError(f"không có việc lớn {a.get('goal')}")
-        owner = a.get("owner") if a.get("owner") in AGENTS else "claude"
-        sub = {"id": f"{g['id']}.{len(g['subtasks']) + 1}", "title": str(a.get("title") or "").strip()[:300],
+        raw = str(a.get("owner") or "")
+        if is_phien(raw):
+            if KHONG_GIAN != "congty":
+                raise ValueError("giao việc cho phiên Claude chỉ có ở nhóm Công ty")
+            owner = raw
+        else:
+            owner = raw if raw in AGENTS else "claude"
+        sub = {"id": f"{g['id']}.{len(g['subtasks']) + 1}", "title": str(a.get("title") or "").strip()[:1500],   # 07/12: 300 cắt mất tiêu chí xong khi giao phiên
                "owner": owner, "status": "todo", "returns": 0, "created": now(), "updated": now()}
         if not sub["title"]:
             raise ValueError("việc con cần tiêu đề")
+        if is_phien(owner):
+            dispatch_phien(state, g, sub)   # lỗi (phiên không có) thì dừng trước khi thêm thẻ
+            g["subtasks"].append(sub)
+            return f"Thêm {sub['id']} cho phiên «{sub['owner_title']}»", wake
         g["subtasks"].append(sub)
         if owner in QUEUES:
             dispatch(state, g, sub)
@@ -1337,7 +1414,15 @@ def coord_action(state, a):
         sub["status"], sub["updated"] = "doing", now()
     elif act == "review":
         sub["status"], sub["updated"] = "review", now()
-        sub["report"] = a.get("report") or sub.get("report", "")
+        sub["report"] = str(a.get("report") or sub.get("report", ""))[:1000]
+        if is_phien(sub["owner"]):   # phiên Claude báo xong: lên bàn tròn + đánh thức Claude trực duyệt
+            who = sub.get("owner_title") or sub["owner"]
+            state["messages"].append({"from": "system", "time": now(),
+                                      "text": f"Phiên «{who}» báo xong {sub['id']} «{sub['title']}»: {sub['report']}"})
+            system_to_claude(state, "review", f"Phiên «{who}» báo xong {sub['id']} «{sub['title']}». Kết quả: {sub['report']}. "
+                             f"Claude soát theo cổng xong: đạt thì  claude.py task --ws congty done {sub['id']}, "
+                             f"chưa đạt thì  claude.py task --ws congty redo {sub['id']} \"lý do\"  "
+                             f"(lần trả lại thứ {sub.get('returns', 0) + 1}/{MAX_RETURNS}).", sub=sub["id"])
     elif act == "done":   # Claude duyệt đạt
         sub["status"], sub["updated"] = "done", now()
         if all(x["status"] == "done" for x in g["subtasks"]):
@@ -1348,6 +1433,8 @@ def coord_action(state, a):
         if sub["returns"] > MAX_RETURNS:
             sub["status"], sub["updated"] = "escalated", now()
             g["status"] = "escalated"
+        elif is_phien(sub["owner"]):
+            dispatch_phien(state, g, sub)
         elif sub["owner"] in QUEUES:
             dispatch(state, g, sub)
             wake.append(sub["owner"])
@@ -1386,7 +1473,7 @@ def check_leases(state):
             if datetime.now() > datetime.fromisoformat(sub["lease_until"]) and not state.get("typing", {}).get(sub["owner"]):
                 sub["status"], sub["updated"] = "todo", now()
                 state["messages"].append({"from": "system", "time": now(), "status": "down",
-                                          "text": f"Việc con {sub['id']} quá {LEASE_MIN} phút chưa báo xong, trả về «chờ». "
+                                          "text": f"Việc con {sub['id']} quá {PHIEN_LEASE_MIN if is_phien(sub['owner']) else LEASE_MIN} phút chưa báo xong, trả về «chờ». "
                                                   f"Claude giao lại hoặc đổi người."})
 
 
@@ -1569,6 +1656,16 @@ def port_open(port):
         return so.connect_ex(("127.0.0.1", port)) == 0
 
 
+_WATCH_CACHE = [0.0, None]
+
+
+def watcher_cached(ttl=20):
+    """watcher_running() gọi PowerShell (chậm) — giữ kết quả 20 giây cho trang Phiên Claude hỏi liên tục."""
+    if time.time() - _WATCH_CACHE[0] > ttl:
+        _WATCH_CACHE[:] = [time.time(), watcher_running()]
+    return _WATCH_CACHE[1]
+
+
 def watcher_running():
     """Phiên Claude trực có đang chờ lệnh (tiến trình cho_lenh.py)?"""
     try:
@@ -1709,7 +1806,32 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("body quá lớn")
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def _phien_get(self):
+        """Nhóm Công ty: danh sách phiên Claude, gợi ý phiên cho một tin, hộp thư chuyển tin."""
+        from urllib.parse import urlparse, parse_qs
+        hosts = {o.split("://", 1)[1] for o in ORIGINS}
+        if (self.headers.get("Host") or "") not in hosts:   # transcript là dữ liệu riêng: chặn DNS rebinding
+            return self._send(403, '{"error":"host"}')
+        url = urlparse(self.path)
+        q = parse_qs(url.query)
+        if url.path == "/api/phien/hop-thu":
+            with LOCK:
+                on = (load().get("watch") or {"on": True}).get("on", True)
+            return self._send(200, json.dumps({"tin": phien_claude.outbox_view(), "truc": bool(on and watcher_cached())},
+                                              ensure_ascii=False))
+        n = int(CFG.get("phien_so") or 8)
+        sessions = phien_claude.list_sessions(n, CFG.get("phien_chon") or [])
+        if url.path == "/api/phien":
+            return self._send(200, json.dumps({"now": int(time.time() * 1000),
+                                               "phien": [phien_claude.public(s) for s in sessions]}, ensure_ascii=False))
+        if url.path == "/api/phien/phan-loai":
+            text = (q.get("text") or [""])[0][:phien_claude.MAX_MSG]
+            return self._send(200, json.dumps({"goi_y": phien_claude.classify(text, sessions)}, ensure_ascii=False))
+        return self._send(404, '{"error":"not found"}')
+
     def do_GET(self):
+        if self.path.startswith("/api/phien") and KHONG_GIAN == "congty":
+            return self._phien_get()
         if self.path.startswith("/uploads/"):
             return self._serve_upload()
         if self.path.startswith("/api/state"):
@@ -1743,6 +1865,15 @@ class Handler(BaseHTTPRequestHandler):
             with open(full, encoding="utf-8", errors="replace") as f:
                 text = f.read(2_000_000)
             return self._send(200, json.dumps({"path": os.path.relpath(full, MD_BASE), "text": text}, ensure_ascii=False))
+        if self.path.startswith("/api/canh3d") and KHONG_GIAN == "congty":
+            return self._send(200, json.dumps(canh3d_info()))
+        if self.path.startswith("/canh3d/") and KHONG_GIAN == "congty":
+            # g3.2: GLB cảnh tĩnh + ảnh dự phòng, chỉ tên trong CANH3D_FILES (không ra ngoài blender/ket_qua).
+            found = canh3d_file(self.path.split("?", 1)[0][len("/canh3d/"):])
+            if not found:
+                return self._send(404, '{"error":"not found"}')
+            with open(found[0], "rb") as f:
+                return self._send(200, f.read(), found[1])
         if self.path.startswith("/assets/"):
             # Ảnh/âm thanh tải về (bầu trời CC0...). Chỉ phục vụ file nằm trong thư mục assets.
             base = os.path.realpath(os.path.join(ROOT, "assets"))
@@ -1783,148 +1914,198 @@ class Handler(BaseHTTPRequestHandler):
             body = self._json_body()
             LOG.info("POST %s · kind=%s dm=%s to=%s from=%s", self.path, body.get("kind"), body.get("dm"),
                      body.get("to"), body.get("from"))
-            if self.path == "/api/action":
-                to = [a for a in (body.get("to") or ["claude"]) if a in AGENTS] or ["claude"]
-                dm = body.get("dm") if body.get("kind") == "ask" and body.get("dm") in AGENTS else None
-                if dm:   # chat riêng: người nhận luôn là đúng agent của kênh, @tên trong chữ không đổi đích
-                    to = [dm]
-                files = clean_files(body.get("files")) if body.get("kind") == "ask" else []
-                if files and not str(body.get("text", "")).strip():
-                    body["text"] = "📎 " + ", ".join(f["name"] for f in files)
-
-                def fn(state):
-                    text = apply_action(state, body)
-                    if not text:
-                        raise ValueError("trống")
-                    state["seq"] = state.get("seq", 0) + 1
-                    seq = state["seq"]
-                    msg = {"from": "user", "time": now(), "text": text, "seq": seq, "kind": body.get("kind"), "to": to}
-                    if dm:
-                        msg["dm"] = dm
-                    if files:
-                        msg["files"] = files
-                    state["messages"].append(msg)
-                    ev = {"seq": seq, "time": now(), "kind": body.get("kind"), "to": to, "text": text}
-                    if dm:   # nhật ký sự kiện không chép nội dung chat riêng
-                        ev.update(dm=dm, text="(chat riêng)")
-                    with open(EVENTS, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-                    return seq
-                state, _ = update(fn)
-                for a in to:
-                    if a in QUEUES:
-                        QUEUES[a].put(dm or ROUNDTABLE)
-                return self._send(200, self._state_json(state))
-            if self.path == "/api/openfolder":   # mở thư mục dự án trong Explorer (chỉ thư mục trong du_an/)
-                with LOCK:
-                    j = next((x for x in load()["jobs"] if x.get("id") == body.get("id")), None)
-                full = job_folder_full(j) if j else None
-                if not full or not os.path.isdir(full):
-                    return self._send(404, '{"error":"chưa có thư mục"}')
-                sub = os.path.realpath(os.path.join(full, str(body.get("sub") or "")))
-                os.startfile(sub if sub.startswith(full) and os.path.isdir(sub) else full)
-                return self._send(200, '{"ok":true}')
-            if self.path == "/api/goal":   # h13: Hội trưởng giao việc lớn
-                title, desc = str(body.get("title") or "").strip()[:200], str(body.get("desc") or "").strip()[:3000]
-                if not title:
-                    raise ValueError("việc lớn cần tên")
-                hint = strength_note()
-
-                def new_goal(state):
-                    goals = state.setdefault("goals", [])
-                    gid = f"g{max([int(x['id'][1:]) for x in goals] or [0]) + 1}"
-                    goals.append({"id": gid, "title": title, "desc": desc, "status": "planning", "created": now(), "subtasks": []})
-                    state["seq"] = state.get("seq", 0) + 1
-                    state["messages"].append({"from": "user", "time": now(), "seq": state["seq"], "kind": "ask", "to": ["claude"], "goal": gid,
-                        "text": f"🎯 Việc lớn {gid}: {title}" + (f"\n{desc}" if desc else "") +
-                                f"\n\nClaude chia việc con, chọn người theo sở trường (Codex: rà soát, nghiên cứu; Gemini: tài liệu dài, "
-                                f"việc Google; Claude: viết, sửa file) và sức lực ({hint}). Giao bằng: "
-                                f"python claude.py task add {gid} --owner codex \"tiêu đề việc con\""})
-                state, _ = update(new_goal)
-                return self._send(200, self._state_json(state))
-            if self.path == "/api/coord":   # h14/h15: thao tác thẻ việc con
-                from_page = bool(self.headers.get("Origin"))
-                if from_page and body.get("action") not in ("approve_goal", "reopen_goal"):
-                    raise ValueError("trên bảng chỉ duyệt hoặc mở lại việc lớn; việc con do Claude điều phối")
-
-                def coord(state):
-                    if body.get("action") in ("approve_goal", "reopen_goal"):
-                        g = next((x for x in state.get("goals", []) if x["id"] == body.get("goal")), None)
-                        if not g:
-                            raise KeyError("không có việc lớn")
-                        g["status"] = "done" if body["action"] == "approve_goal" else "running"
-                        return f"Việc lớn {g['id']} → {'xong' if g['status'] == 'done' else 'mở lại'}", []
-                    return coord_action(state, body)
-                state, (desc, wake) = update(coord)
-                for a in wake:
-                    QUEUES[a].put(ROUNDTABLE)
-                LOG.info("Điều phối: %s", desc)
-                return self._send(200, json.dumps({"ok": True, "desc": desc}, ensure_ascii=False) if not from_page
-                                  else self._state_json(state))
-            if self.path == "/api/debate":   # h7: Hội trưởng mở tranh luận
-                text = str(body.get("text") or "").strip()
-                if not text:
-                    raise ValueError("trống")
-                agents = [a for a in DEBATERS if agent_available().get(a)]
-                if not agents:
-                    raise ValueError("Codex và Gemini đều chưa sẵn sàng")
-
-                def open_debate(state):
-                    state["seq"] = state.get("seq", 0) + 1
-                    state["messages"].append({"from": "user", "time": now(), "seq": state["seq"], "kind": "ask", "to": agents,
-                                              "debate": True, "text": "⚔ Tranh luận: " + text})
-                state, _ = update(open_debate)
-                tid = state["messages"][-1]["id"]
-                for a in agents:
-                    QUEUES[a].put(ROUNDTABLE)
-                threading.Thread(target=debate, args=(tid,), daemon=True, name=f"debate-{tid}").start()
-                return self._send(200, self._state_json(state))
-            if self.path == "/api/backup":   # h3: sao lưu ngay
-                return self._send(200, json.dumps({"made": make_backup("tay"), "backups": list_backups()}, ensure_ascii=False))
-            if self.path == "/api/openbackups":
-                os.makedirs(BACKUP_DIR, exist_ok=True)
-                os.startfile(BACKUP_DIR)
-                return self._send(200, '{"ok":true}')
-            if self.path == "/api/watch":   # công tắc phiên Claude trực bàn tròn (cho_lenh.py đọc watch.on)
-                on = bool(body.get("on"))
-
-                def set_watch(state):
-                    state["watch"] = {"on": on, "time": now()}
-                state, _ = update(set_watch)
-                with open(EVENTS, "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"time": now(), "kind": "watch", "on": on}, ensure_ascii=False) + "\n")
-                return self._send(200, self._state_json(state))
-            if self.path == "/api/aitask":   # Hội trưởng đánh dấu một lệnh đã giao là xong / mở lại (không thêm tin vào bàn tròn)
-                seq, done = int(body.get("seq")), bool(body.get("done"))
-
-                def mark_done(state):
-                    m = next((m for m in state["messages"] if m.get("from") == "user" and m.get("seq") == seq), None)
-                    if not m:
-                        raise KeyError(seq)
-                    m["ai_done"] = done
-                    m["ai_done_time"] = now() if done else None
-                state, _ = update(mark_done)
-                return self._send(200, self._state_json(state))
-            if self.path in ("/api/claude", "/api/agent"):
-                if self.headers.get("Origin"):   # điểm này cho claude.py chạy trên máy, trình duyệt không được gửi thay agent
-                    return self._send(403, '{"error":"chỉ agent trên máy được gửi"}')
-                agent = body.get("from", "claude")
-                if agent not in AGENTS:
-                    raise ValueError("from không hợp lệ")
-                # Chỉ Claude được gọi thành viên khác, tránh hai máy gọi nhau vòng vô hạn.
-                # Chat riêng (h12): agent chỉ trả lời vào kênh riêng của chính mình, và không gọi ai từ kênh riêng.
-                if body.get("dm") and body.get("dm") != agent:
-                    raise ValueError("chỉ được trả lời vào chat riêng của chính mình")
-                ch = agent if body.get("dm") == agent else ROUNDTABLE
-                to = [a for a in (body.get("to") or []) if a in QUEUES] if agent == "claude" and ch == ROUNDTABLE else []
-                state = post(agent, str(body["text"]), to or None, ch=ch)
-                for a in to:
-                    QUEUES[a].put(ROUNDTABLE)
-                return self._send(200, self._state_json(state))
-            return self._send(404, '{"error":"not found"}')
+            handler = self._post_route()
+            if not handler:
+                return self._send(404, '{"error":"not found"}')
+            return handler(body)
         except (KeyError, ValueError, TypeError) as e:
             LOG.warning("POST %s bị từ chối: %s", self.path, e)
             return self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
+
+    def _post_route(self):
+        """Đường dẫn POST → hàm xử lý (None = 404). Tin chuyển vào phiên Claude chỉ có ở nhóm Công ty."""
+        if self.path == "/api/phien/chuyen":
+            return self._post_phien_chuyen if KHONG_GIAN == "congty" else None
+        routes = {
+            "/api/action": self._post_action,
+            "/api/openfolder": self._post_openfolder,
+            "/api/goal": self._post_goal,
+            "/api/coord": self._post_coord,
+            "/api/debate": self._post_debate,
+            "/api/backup": self._post_backup,
+            "/api/openbackups": self._post_openbackups,
+            "/api/watch": self._post_watch,
+            "/api/aitask": self._post_aitask,
+            "/api/claude": self._post_agent,
+            "/api/agent": self._post_agent,
+        }
+        return routes.get(self.path)
+
+    def _post_action(self, body):
+        to = [a for a in (body.get("to") or ["claude"]) if a in AGENTS] or ["claude"]
+        dm = body.get("dm") if body.get("kind") == "ask" and body.get("dm") in AGENTS else None
+        if dm:   # chat riêng: người nhận luôn là đúng agent của kênh, @tên trong chữ không đổi đích
+            to = [dm]
+        files = clean_files(body.get("files")) if body.get("kind") == "ask" else []
+        if files and not str(body.get("text", "")).strip():
+            body["text"] = "📎 " + ", ".join(f["name"] for f in files)
+
+        def fn(state):
+            text = apply_action(state, body)
+            if not text:
+                raise ValueError("trống")
+            state["seq"] = state.get("seq", 0) + 1
+            seq = state["seq"]
+            msg = {"from": "user", "time": now(), "text": text, "seq": seq, "kind": body.get("kind"), "to": to}
+            if dm:
+                msg["dm"] = dm
+            if files:
+                msg["files"] = files
+            state["messages"].append(msg)
+            ev = {"seq": seq, "time": now(), "kind": body.get("kind"), "to": to, "text": text}
+            if dm:   # nhật ký sự kiện không chép nội dung chat riêng
+                ev.update(dm=dm, text="(chat riêng)")
+            with open(EVENTS, "a", encoding="utf-8") as f:
+                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            return seq
+        state, _ = update(fn)
+        for a in to:
+            if a in QUEUES:
+                QUEUES[a].put(dm or ROUNDTABLE)
+        return self._send(200, self._state_json(state))
+
+    def _post_openfolder(self, body):
+        # mở thư mục dự án trong Explorer (chỉ thư mục trong du_an/)
+        with LOCK:
+            j = next((x for x in load()["jobs"] if x.get("id") == body.get("id")), None)
+        full = job_folder_full(j) if j else None
+        if not full or not os.path.isdir(full):
+            return self._send(404, '{"error":"chưa có thư mục"}')
+        sub = os.path.realpath(os.path.join(full, str(body.get("sub") or "")))
+        os.startfile(sub if sub.startswith(full) and os.path.isdir(sub) else full)
+        return self._send(200, '{"ok":true}')
+
+    def _post_goal(self, body):
+        # h13: Hội trưởng giao việc lớn
+        title, desc = str(body.get("title") or "").strip()[:200], str(body.get("desc") or "").strip()[:3000]
+        if not title:
+            raise ValueError("việc lớn cần tên")
+        hint = strength_note()
+
+        def new_goal(state):
+            goals = state.setdefault("goals", [])
+            gid = f"g{max([int(x['id'][1:]) for x in goals] or [0]) + 1}"
+            goals.append({"id": gid, "title": title, "desc": desc, "status": "planning", "created": now(), "subtasks": []})
+            state["seq"] = state.get("seq", 0) + 1
+            state["messages"].append({"from": "user", "time": now(), "seq": state["seq"], "kind": "ask", "to": ["claude"], "goal": gid,
+                "text": f"🎯 Việc lớn {gid}: {title}" + (f"\n{desc}" if desc else "") +
+                        (f"\n\nClaude trực chia việc con cho các PHIÊN Claude trên máy, chọn phiên đúng dự án "
+                         f"(xem: python claude.py phien --ws congty). Giao bằng: "
+                         f"python claude.py task --ws congty add {gid} --owner phien:<mã phiên> \"tiêu đề việc con\". "
+                         f"Codex/Gemini ({hint}) dùng khi cần rà soát độc lập: --owner codex|gemini."
+                         if KHONG_GIAN == "congty" else
+                         f"\n\nClaude chia việc con, chọn người theo sở trường (Codex: rà soát, nghiên cứu; Gemini: tài liệu dài, "
+                         f"việc Google; Claude: viết, sửa file) và sức lực ({hint}). Giao bằng: "
+                         f"python claude.py task add {gid} --owner codex \"tiêu đề việc con\"")})
+        state, _ = update(new_goal)
+        return self._send(200, self._state_json(state))
+
+    def _post_coord(self, body):
+        # h14/h15: thao tác thẻ việc con
+        from_page = bool(self.headers.get("Origin"))
+        if from_page and body.get("action") not in ("approve_goal", "reopen_goal"):
+            raise ValueError("trên bảng chỉ duyệt hoặc mở lại việc lớn; việc con do Claude điều phối")
+
+        def coord(state):
+            if body.get("action") in ("approve_goal", "reopen_goal"):
+                g = next((x for x in state.get("goals", []) if x["id"] == body.get("goal")), None)
+                if not g:
+                    raise KeyError("không có việc lớn")
+                g["status"] = "done" if body["action"] == "approve_goal" else "running"
+                return f"Việc lớn {g['id']} → {'xong' if g['status'] == 'done' else 'mở lại'}", []
+            return coord_action(state, body)
+        state, (desc, wake) = update(coord)
+        for a in wake:
+            QUEUES[a].put(ROUNDTABLE)
+        LOG.info("Điều phối: %s", desc)
+        return self._send(200, json.dumps({"ok": True, "desc": desc}, ensure_ascii=False) if not from_page
+                          else self._state_json(state))
+
+    def _post_debate(self, body):
+        # h7: Hội trưởng mở tranh luận
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise ValueError("trống")
+        agents = [a for a in DEBATERS if agent_available().get(a)]
+        if not agents:
+            raise ValueError("Codex và Gemini đều chưa sẵn sàng")
+
+        def open_debate(state):
+            state["seq"] = state.get("seq", 0) + 1
+            state["messages"].append({"from": "user", "time": now(), "seq": state["seq"], "kind": "ask", "to": agents,
+                                      "debate": True, "text": "⚔ Tranh luận: " + text})
+        state, _ = update(open_debate)
+        tid = state["messages"][-1]["id"]
+        for a in agents:
+            QUEUES[a].put(ROUNDTABLE)
+        threading.Thread(target=debate, args=(tid,), daemon=True, name=f"debate-{tid}").start()
+        return self._send(200, self._state_json(state))
+
+    def _post_backup(self, body):
+        # h3: sao lưu ngay
+        return self._send(200, json.dumps({"made": make_backup("tay"), "backups": list_backups()}, ensure_ascii=False))
+
+    def _post_openbackups(self, body):
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        os.startfile(BACKUP_DIR)
+        return self._send(200, '{"ok":true}')
+
+    def _post_watch(self, body):
+        # công tắc phiên Claude trực bàn tròn (cho_lenh.py đọc watch.on)
+        on = bool(body.get("on"))
+
+        def set_watch(state):
+            state["watch"] = {"on": on, "time": now()}
+        state, _ = update(set_watch)
+        with open(EVENTS, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"time": now(), "kind": "watch", "on": on}, ensure_ascii=False) + "\n")
+        return self._send(200, self._state_json(state))
+
+    def _post_aitask(self, body):
+        # Hội trưởng đánh dấu một lệnh đã giao là xong / mở lại (không thêm tin vào bàn tròn)
+        seq, done = int(body.get("seq")), bool(body.get("done"))
+
+        def mark_done(state):
+            m = next((m for m in state["messages"] if m.get("from") == "user" and m.get("seq") == seq), None)
+            if not m:
+                raise KeyError(seq)
+            m["ai_done"] = done
+            m["ai_done_time"] = now() if done else None
+        state, _ = update(mark_done)
+        return self._send(200, self._state_json(state))
+
+    def _post_phien_chuyen(self, body):
+        # Hội trưởng nhờ Claude trực chuyển tin vào một phiên Claude
+        item = phien_claude.enqueue(str(body.get("text", "")), str(body.get("target", "")))
+        LOG.info("Tin %s chờ chuyển vào phiên %s", item["id"], item["target_title"])
+        return self._send(200, json.dumps({"ok": True, "tin": item}, ensure_ascii=False))
+
+    def _post_agent(self, body):
+        if self.headers.get("Origin"):   # điểm này cho claude.py chạy trên máy, trình duyệt không được gửi thay agent
+            return self._send(403, '{"error":"chỉ agent trên máy được gửi"}')
+        agent = body.get("from", "claude")
+        if agent not in AGENTS:
+            raise ValueError("from không hợp lệ")
+        # Chỉ Claude được gọi thành viên khác, tránh hai máy gọi nhau vòng vô hạn.
+        # Chat riêng (h12): agent chỉ trả lời vào kênh riêng của chính mình, và không gọi ai từ kênh riêng.
+        if body.get("dm") and body.get("dm") != agent:
+            raise ValueError("chỉ được trả lời vào chat riêng của chính mình")
+        ch = agent if body.get("dm") == agent else ROUNDTABLE
+        to = [a for a in (body.get("to") or []) if a in QUEUES] if agent == "claude" and ch == ROUNDTABLE else []
+        state = post(agent, str(body["text"]), to or None, ch=ch)
+        for a in to:
+            QUEUES[a].put(ROUNDTABLE)
+        return self._send(200, self._state_json(state))
 
 
 CODEX = find_codex()
